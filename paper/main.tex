@@ -1,0 +1,859 @@
+% =====================================================================================
+%  Effect of the Volatility Forecasting Method (GARCH, LSTM, Implied Volatility) on the
+%  Pricing Accuracy of a Physics-Informed Neural Network for European Options
+%
+%  Build:  pdflatex main && bibtex main && pdflatex main && pdflatex main
+%  (or upload the folder to Overleaf; figures are in ./figures).
+%  Every number comes from the run in code/runs/main (commit 7dcead9, 4 October 2026);
+%  figures and the bootstrap table are produced by code/reports/paper_figures.py.
+% =====================================================================================
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{amsmath,amssymb,amsthm,bm}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{tabularx}
+\usepackage[authoryear,round]{natbib}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+
+\graphicspath{{figures/}}
+\newcommand{\E}{\mathbb{E}}
+\newcommand{\dd}{\mathrm{d}}
+\newcommand{\RMSE}{\mathrm{RMSE}}
+\newcommand{\IV}{\mathrm{IV}}
+\newtheorem{hypothesis}{Hypothesis}
+\renewcommand{\thehypothesis}{H\arabic{hypothesis}}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\setlength{\parskip}{3pt}
+
+\title{\textbf{Effect of the Volatility Forecasting Method (GARCH, LSTM, and Implied Volatility)
+on the Pricing Accuracy of a Physics-Informed Neural Network for European Options}}
+
+\author{Chanapa Muangmoon \and Kullatida Sukreeta \and Atipath Napatthanatorn \and Korakorn Hawira\\[4pt]
+\small Advisor: Dr.\ Gun Srijuntongsiri\\
+\small School of Information, Computer and Communication Technology\\
+\small Sirindhorn International Institute of Technology, Thammasat University}
+
+\date{October 2026}
+
+\begin{document}
+\maketitle
+
+% -------------------------------------------------------------------------------------
+\begin{abstract}
+\noindent
+Physics-informed neural networks (PINNs) solve the Black--Scholes partial differential
+equation (PDE) by penalising its residual during training, but the PDE contains one input
+that the market never reveals: volatility. We hold a PINN architecture fixed and vary only
+the volatility it receives, comparing a GARCH(1,1) forecast, a long short-term memory (LSTM)
+forecast and lagged implied volatility (an at-the-money term structure and a full smile
+surface), with HAR-RV and historical volatility as baselines. All forecasts are produced
+walk-forward without look-ahead. On 1{,}993{,}333 S\&P~500 (SPX) monthly European options
+quoted on 992 trading days from 2020 to 2023, the physics-only PINN reproduces the
+analytical Black--Scholes price to within 0.31--0.37 index points (RMSE) for every input,
+whereas its error against market prices ranges from 7.29 points with the lagged
+implied-volatility surface to 23.37 with lagged at-the-money implied volatility, 33.44 with
+GARCH and 36.21 with the LSTM. Diebold--Mariano tests with Holm correction show that both
+implied-volatility inputs beat GARCH, HAR and the LSTM ($p<10^{-9}$), while the difference
+between GARCH and the LSTM is not significant after correction. Forecast-based inputs
+underprice options by about 20 points on average, most strongly in the out-of-the-money put
+wing and at long maturities, consistent with a volatility risk premium and a volatility skew
+that a single historical forecast cannot carry. The LSTM, the best variance forecaster in the
+2019 validation year, is the worst in the test period and its pricing error doubles that of
+GARCH during the 2020 crash. A hybrid PINN that also fits recent market prices ($\lambda=0.1$)
+reduces errors by at most 3\%. The physics-informed loss therefore propagates the volatility
+error rather than absorbing it: in a Black--Scholes setting, the choice of volatility input,
+not the solver, determines pricing accuracy.
+\end{abstract}
+
+\noindent\textbf{Keywords:} physics-informed neural networks; option pricing; Black--Scholes;
+volatility forecasting; GARCH; LSTM; implied volatility; S\&P~500 options.
+
+% -------------------------------------------------------------------------------------
+\section{Introduction}\label{sec:intro}
+
+Options are among the most widely traded financial instruments, and pricing them correctly
+is fundamental to risk management, hedging and market making. The Black--Scholes--Merton model
+\citep{black1973pricing,merton1973theory} gives a closed-form price for a European option, but
+it rests on assumptions---constant volatility, frictionless markets, log-normal returns---that
+markets routinely violate. Finite-difference and Monte Carlo methods relax some of them but
+scale poorly with dimension and must be re-run whenever a parameter changes.
+
+Physics-informed neural networks \citep{raissi2019physics,karniadakis2021physics} offer a
+different route. A PINN adds the residual of the governing PDE to its training loss, so the
+network is penalised whenever its output violates the equation. The result is a continuous,
+differentiable approximation of the price surface that can be evaluated instantly, yields the
+Greeks by automatic differentiation, and stays consistent with theory where market data are
+sparse. Deep-learning PDE solvers have been applied to high-dimensional pricing problems
+\citep{han2018solving,sirignano2018dgm}, building on the earlier finding that neural networks
+can learn pricing relationships from data alone \citep{hutchinson1994nonparametric,ruf2020neural}.
+
+One input, however, is not supplied by the theory. The Black--Scholes PDE contains a volatility
+$\sigma$ that is unobservable and must be estimated or forecast. A PINN can enforce the PDE
+perfectly and still produce badly wrong prices because the volatility handed to it is wrong.
+PINN option-pricing studies typically take $\sigma$ as a fixed constant or take implied
+volatility for granted, while the volatility-forecasting literature
+\citep{bollerslev1986generalized,hochreiter1997long,poon2003forecasting} evaluates forecasts
+against realised volatility rather than against downstream pricing error. To our knowledge no
+study holds a PINN fixed and varies only its volatility input.
+
+\paragraph{Research question.} \emph{How does the choice of volatility forecasting
+method---GARCH, LSTM or implied volatility---affect the pricing accuracy of a physics-informed
+neural network for European options?} A second question follows from the problem statement:
+does the physics-informed loss make the model more robust to a poor volatility estimate, or
+does it simply propagate that error into the price?
+
+\paragraph{Contributions.}
+\begin{enumerate}
+  \item A controlled experiment on 3.28~million cleaned SPX monthly option quotes (2012--2023)
+        in which one PINN prices every option under seven volatility inputs, all built
+        walk-forward with information available at the previous close.
+  \item A reproducible pipeline with three reference engines on identical inputs---analytical
+        Black--Scholes, a Crank--Nicolson finite-difference solver and a data-only
+        feed-forward network---so that solver error and volatility error can be separated.
+  \item Evidence, with day-level block-bootstrap confidence intervals and multiple-testing
+        control, that implied-volatility inputs dominate time-series forecasts, that the gap
+        is concentrated in the put wing and long maturities, and that the PINN neither
+        amplifies nor absorbs volatility error.
+  \item A documented data issue: the vendor dates SPX monthly expiries on the Thursday before
+        the third Friday until August 2016, which silently removes more than four and a half years of
+        monthlies under the conventional third-Friday rule.
+\end{enumerate}
+
+The rest of the paper is organised as follows. Section~\ref{sec:lit} reviews related work.
+Section~\ref{sec:data} describes the data, Section~\ref{sec:method} the models and the
+evaluation, and Section~\ref{sec:setup} the experimental setup. Section~\ref{sec:results}
+reports the results, Section~\ref{sec:discussion} discusses them, Section~\ref{sec:limits}
+states the limitations and Section~\ref{sec:conclusion} concludes.
+
+% -------------------------------------------------------------------------------------
+\section{Related work}\label{sec:lit}
+
+\paragraph{Neural PDE solvers and PINNs.} \citet{raissi2019physics} introduced PINNs and showed
+that embedding a PDE in the loss lets accurate solutions be learned from very limited data;
+\citet{karniadakis2021physics} survey the field. Training PINNs is delicate because the loss
+terms compete; \citet{wang2021understanding} attribute this to unbalanced gradients and propose
+learning-rate annealing of the loss weights. In finance, \citet{han2018solving} and
+\citet{sirignano2018dgm} solve high-dimensional pricing PDEs with deep networks, and
+\citet{ruf2020neural} review neural networks for pricing and hedging, starting from the
+learning-network approach of \citet{hutchinson1994nonparametric}.
+
+\paragraph{Volatility forecasting.} The ARCH/GARCH family
+\citep{engle1982autoregressive,bollerslev1986generalized}, with asymmetric extensions such as
+GJR-GARCH \citep{glosten1993relation}, remains the econometric benchmark for volatility
+clustering. The heterogeneous autoregressive model of realised volatility (HAR-RV) of
+\citet{corsi2009simple} captures long memory with three averages. LSTM networks
+\citep{hochreiter1997long} have been applied to volatility prediction, often in combination
+with GARCH-type inputs \citep{kim2018forecasting}. \citet{andersen1998answering} show that the
+apparent weakness of GARCH forecasts largely reflects noisy realised-volatility proxies, and
+\citet{patton2011volatility} identifies the loss functions (MSE on variance and QLIKE) that
+rank forecasts consistently under such noise.
+
+\paragraph{Implied volatility and the risk premium.} \citet{christensen1998relation} find that
+implied volatility is a comparatively efficient forecast of realised volatility, and
+\citet{poon2003forecasting} conclude that no method dominates across markets and horizons.
+Implied variance exceeds expected realised variance on average: the variance risk premium
+\citep{carr2009variance,bollerslev2009expected}. Implied volatility also varies with strike and
+maturity (the smile or skew), and \citet{dumas1998implied} show that simple deterministic
+implied-volatility functions are hard to beat out of sample. \citet{bakshi1997empirical} compare
+option pricing models by their out-of-sample pricing errors, the evaluation criterion used here.
+
+\paragraph{Gap.} PINN pricing studies fix $\sigma$; forecasting studies stop at realised
+volatility. This paper connects the two by measuring pricing error as a function of the
+volatility input with the solver held fixed.
+
+% -------------------------------------------------------------------------------------
+\section{Data}\label{sec:data}
+
+\subsection{Source and cleaning}
+We use OptionsDX end-of-day SPX option chains \citep{optionsdx}: 144 monthly files from January
+2012 to December 2023 with 15.07~million rows, each row carrying a call and a put for one strike
+and expiry at the 16:00~ET snapshot (bid, ask, last, volume, vendor implied volatility and
+Greeks). The files contain no risk-free rate, no dividend yield and no option root, so standard
+AM-settled SPX and PM-settled SPXW series are not separated.
+
+A first cleaning pass converts the files to one row per option and removes, in order: stale rows
+on market-closed days (2012-10-29/30, 2018-12-05 and nine 2022 holidays, where the underlying
+equals the previous close), missing quotes, $7\le\mathrm{DTE}\le365$ violations,
+$0.8\le K/S\le1.2$ violations, zero bids, crossed or locked quotes, mids below 0.375 and vendor
+implied volatilities outside $(0.01,3)$. Of 30.15~million raw options, 14.71~million (48.8\%)
+remain, on 2{,}992 trading days. Table~\ref{tab:cleaning} in the appendix lists the counts.
+
+\subsection{Monthly expiries and a vendor dating convention}\label{sec:dating}
+The study uses standard monthly options, which are AM-settled at the open of the third Friday.
+OptionsDX records the monthly expiry on its \emph{last trading day}, the Thursday before the
+third Friday, from January 2012 to August 2016, and on the Friday itself from September 2016
+(except April 2019 and April 2022, when Good Friday moved expiry to Thursday). A filter that
+keeps only third-Friday expiry dates therefore discards every monthly before September 2016:
+in our first run the panel started on 22 June 2015 and held 2.75~million options. We identify a
+Thursday expiry as the monthly when the following day is the third Friday and that Friday is
+either Good Friday or not quoted on the same date, and add one day to time-to-expiry for these
+rows. The corrected panel covers all 2{,}992 trading days with 3.28~million options. Because
+the test period begins in 2020, the correction mainly adds the training-period options and the
+two Good-Friday months.
+
+\subsection{Sample, rates, forwards and implied volatility}
+From the cleaned data we keep monthly options with $7\le\mathrm{DTE}\le180$, forward moneyness
+$0.8\le K/F\le1.2$, relative spread at most 20\% and mid prices inside the static no-arbitrage
+bounds. Time to maturity runs to the 09:30 settlement, $\tau=(\mathrm{DTE}-6.5/24)/365$.
+Risk-free rates are FRED constant-maturity Treasury yields at 1, 3, 6 and 12 months
+\citep{fred}, converted to continuous compounding, $r=2\ln(1+y/200)$, and interpolated
+linearly in maturity. For each date and expiry the forward is backed out from put--call
+parity at the three strikes where call and put mids are closest,
+\begin{equation}
+F_{t,T}=\operatorname{median}_{K^*}\Big[K^*+e^{r\tau}\big(C(K^*)-P(K^*)\big)\Big],\qquad
+q_{t,T}=r-\frac{1}{\tau}\ln\frac{F_{t,T}}{S_t},
+\end{equation}
+which supplies the dividend yield without dividend data (99.95\% of expiries; the rest borrow
+$q$ from the nearest expiry). Market implied volatility is recomputed from the mid with the
+same $r$ and $q$; vendor implied volatilities and Greeks are not used.
+
+The data are split chronologically into training (2012--2018), validation (2019) and test
+(2020--2023) periods. Table~\ref{tab:sample} summarises the final panel. The test period
+contains the COVID-19 crash and the 2022 bear market.
+
+\begin{table}[t]
+\centering
+\caption{Final option panel by period (SPX monthly European options).}
+\label{tab:sample}
+\small
+\begin{tabular}{lrrr}
+\toprule
+ & Training 2012--2018 & Validation 2019 & Test 2020--2023\\
+\midrule
+Options & 971{,}523 & 319{,}468 & 1{,}993{,}333\\
+Trading days & 1{,}753 & 247 & 992\\
+Expiries per day (mean) & 4.5 & 5.6 & 5.7\\
+Share of calls & 0.49 & 0.54 & 0.51\\
+Median days to expiry & 67 & 79 & 81\\
+Median mid price (index points) & 51.4 & 61.8 & 133.7\\
+Median implied volatility & 0.166 & 0.185 & 0.225\\
+Median relative spread & 0.038 & 0.019 & 0.014\\
+SPX range & 1{,}276--2{,}931 & 2{,}447--3{,}240 & 2{,}236--4{,}796\\
+Mean $r$ / mean $q$ & 0.008 / 0.017 & 0.020 / 0.017 & 0.019 / 0.013\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% -------------------------------------------------------------------------------------
+\section{Methodology}\label{sec:method}
+
+\subsection{Pricing equation}
+Under Black--Scholes--Merton dynamics with continuous dividend yield $q$, a European option
+value $V(S,t)$ satisfies
+\begin{equation}
+\frac{\partial V}{\partial t}+\tfrac12\sigma^2S^2\frac{\partial^2V}{\partial S^2}
++(r-q)S\frac{\partial V}{\partial S}-rV=0,
+\end{equation}
+with terminal payoff $\max(S-K,0)$ for a call. Prices are homogeneous of degree one in $(S,K)$,
+so with log-moneyness $x=\ln(S/K)$, time to maturity $\tau=T-t$ and $V=K\,u(x,\tau)$, the call
+solves the forward problem
+\begin{equation}\label{eq:pde}
+\frac{\partial u}{\partial\tau}=\tfrac12\sigma^2\frac{\partial^2u}{\partial x^2}
++\Big(r-q-\tfrac12\sigma^2\Big)\frac{\partial u}{\partial x}-ru,\qquad
+u(x,0)=\max(e^x-1,0),
+\end{equation}
+on $x\in[x_{\min},x_{\max}]$ with the far-field (Dirichlet) conditions
+\begin{equation}\label{eq:bc}
+u(x_{\min},\tau)=0,\qquad u(x_{\max},\tau)=e^{x_{\max}-q\tau}-e^{-r\tau}.
+\end{equation}
+Puts follow from put--call parity, $u_{\mathrm{put}}=u_{\mathrm{call}}-e^{x-q\tau}+e^{-r\tau}$,
+so one network prices both types and parity holds exactly. The analytical solution of
+\eqref{eq:pde} is the Black--Scholes--Merton formula, which serves as the solver benchmark.
+
+\subsection{Volatility inputs}\label{sec:vol}
+Every input for an option quoted on day $t$ uses information available at the close of day $t$
+(time-series forecasts) or of the previous quote date $t^-$ (implied volatility). An option with
+DTE calendar days is matched to a forecast horizon of $H=\max\{1,\operatorname{round}(252\,
+\mathrm{DTE}/365)\}$ trading days. Models are refitted on an expanding window with at least 750
+daily observations.
+
+\paragraph{GARCH(1,1) (treatment A).} Daily log returns follow $r_t=\mu+\epsilon_t$,
+$\epsilon_t=\sigma_tz_t$, $\sigma_t^2=\omega+\alpha\epsilon_{t-1}^2+\beta\sigma_{t-1}^2$,
+estimated by Gaussian quasi-maximum likelihood and refitted monthly \citep{bollerslev1986generalized}.
+With persistence $\phi=\alpha+\beta$ and long-run variance $\bar\sigma^2=\omega/(1-\phi)$, the
+maturity-consistent annualised forecast is
+\begin{equation}
+\hat\sigma_{t,H}=\sqrt{\frac{252}{H}\Big[H\bar\sigma^2+\big(\sigma^2_{t+1\mid t}-\bar\sigma^2\big)
+\frac{1-\phi^H}{1-\phi}\Big]}.
+\end{equation}
+
+\paragraph{LSTM (treatment B).} A one-layer LSTM with 32 hidden units reads the last 60 daily
+feature vectors $(r_s,|r_s|,r_s^2,RV^{(21)}_s)$, standardised with training-window statistics,
+and outputs the log annualised variance for $H\in\{5,10,21,42,63,126\}$ directly. It is trained
+with the QLIKE loss \citep{patton2011volatility},
+\begin{equation}
+\mathcal L_{\mathrm{QLIKE}}=\frac{1}{|\Omega|}\sum_{(t,H)\in\Omega}\Big[\frac{RV^2_{t,H}}
+{\hat\sigma^2_{t,H}}+\ln\hat\sigma^2_{t,H}\Big],
+\end{equation}
+where $\Omega$ contains only pairs whose target window ended before the refit date. Training
+uses Adam (learning rate $10^{-3}$, weight decay $10^{-5}$, batch 128, up to 60 epochs, early
+stopping with patience 10 on the last 15\% of the window). The model is refitted quarterly with
+five seeds whose variances are averaged; forecasts between grid horizons are interpolated
+linearly in total variance $w(H)=\sigma^2(H)H$.
+
+\paragraph{Implied volatility (treatments C1 and C2).} From the previous day's out-of-the-money
+quotes (puts for $k=\ln(K/F)<0$, calls otherwise), C1 (\emph{IV ATM}) is the at-the-money
+implied volatility per expiry, interpolated linearly in $k$ at $k=0$ from quotes within
+$|k|\le0.10$, and C2 (\emph{IV surface}) is a weighted quadratic smile $\IV(k)=a+bk+ck^2$ fitted
+on $|k|\le0.25$ (at least five points) and evaluated at each option's $k$ with flat
+extrapolation. Across maturities both are interpolated linearly in total implied variance.
+C1 gives one volatility per maturity, like GARCH and the LSTM; C2 also carries the smile.
+
+\paragraph{Baselines and reference bounds.} HAR-RV \citep{corsi2009simple} regresses forward
+realised variance on daily, weekly and monthly realised variance, one regression per horizon,
+refitted monthly. Historical volatility (HV 21d) is
+$\sqrt{(252/21)\sum_{j=0}^{20}r_{t-j}^2}$. Two same-day quantities are reported only as
+reference bounds: same-day ATM implied volatility, and the contract's own implied volatility,
+which reproduces the market price by construction (an oracle).
+
+\subsection{Physics-informed neural network}\label{sec:pinn}
+\paragraph{Architecture.} The network $N_\theta$ is a fully connected multilayer perceptron with
+five hidden layers of 64 $\tanh$ units and Xavier initialisation \citep{glorot2010understanding}.
+Rather than the five raw inputs $(x,\tau,r,q,\sigma)$---with which training stalled near 0.4\%
+of the strike, about 16 index points at $K=4000$---it receives the forward log-moneyness
+$y=x+(r-q)\tau$ and the total standard deviation $v=\sigma\sqrt\tau$, and its output is scaled
+so that it stays of order one across the wide $x$-domain:
+\begin{equation}\label{eq:canonical}
+u_\theta(x,\tau;r,q,\sigma)=e^{-r\tau}\,(1+e^{y})\;N_\theta\Big(\frac{y}{x_{\max}},\;
+\frac{2v}{v_{\max}}-1,\;\tanh\frac{y}{2\sqrt{v^2+\varepsilon^2}}\Big),
+\end{equation}
+with $v_{\max}=\sigma_{\max}\sqrt{\tau_{\max}}$ and $\varepsilon=2\times10^{-3}$. This is a
+change of variables of the same PDE: the residual of \eqref{eq:pde} is still computed in
+$(x,\tau)$ by automatic differentiation, and no closed-form price enters training.
+
+\paragraph{Loss.} With scale weight $s=e^{r\tau}/(1+e^{y})$, which keeps deep in-the-money points
+from dominating, and residual weight $\rho=\min(1,\sigma\sqrt\tau/v_0)$, $v_0=0.05$, which bounds
+the residual near expiry where $u_{xx}\sim1/(\sigma\sqrt\tau)$, the loss is
+\begin{align}
+\mathcal L(\theta)&=w_f\,\frac{1}{N_f}\sum_{j}\big(\rho_j s_j f_\theta(z_j)\big)^2
++w_T\,\frac{1}{N_T}\sum_{j}\Big(s_j\big[u_\theta(x_j,0)-(e^{x_j}-1)^+\big]\Big)^2\nonumber\\
+&\quad+w_B\,\frac{1}{N_B}\sum_{j}\big(s_j\,[u_\theta-u_{\mathrm{BC}}](z_j)\big)^2
++\lambda\,w_f\,\frac{1}{N_D}\sum_{i}\big(u_\theta(z_i)-V^{\mathrm{mkt}}_i/K_i\big)^2,
+\label{eq:loss}
+\end{align}
+where $f_\theta$ is the residual of \eqref{eq:pde}, $u_{\mathrm{BC}}$ the boundary values
+\eqref{eq:bc}, and $(w_f,w_T,w_B)=(1,10,1)$. The terminal weight of 10 was chosen because equal
+weights limited the payoff fit (4.5 index points of error against 0.3). Learning-rate annealing
+\citep{wang2021understanding} was implemented but disabled: with the near-expiry residuals it
+drove the boundary weight above $10^5$.
+
+\paragraph{Mode P (physics only, $\lambda=0$).} One network is trained over the domain
+$x\in[-2.5,2.5]$, $\tau\in[0,0.55]$, $\sigma\in[0.05,0.90]$, $r\in[0,0.07]$,
+$q\in[-0.02,0.06]$ and then shared by every volatility input. Collocation points are drawn from
+a scrambled Sobol sequence \citep{sobol1967distribution} and resampled every 250 steps: 8{,}192
+interior points (20\% concentrated near the payoff kink, $|x|\le0.1$ and small $\tau$),
+2{,}048 terminal points (half within $|x|\le0.2$) and 1{,}024 boundary points. Training runs
+10{,}000 Adam steps \citep{kingma2015adam} with learning rate $2\times10^{-3}$ under cosine decay,
+followed by up to 1{,}500 L-BFGS iterations \citep{liu1989limited} with a strong-Wolfe line
+search. Inputs outside the domain are clipped for every engine (at most 0.9\% of options, for HV
+21d; at most 0.03\% for the four main inputs), so all engines price identical inputs.
+
+\paragraph{Mode H (hybrid, $\lambda>0$).} For each test quarter and each volatility input, the
+Mode P network is fine-tuned on 20{,}000 quotes sampled from the previous twelve months, priced
+with that input, together with 4{,}096 collocation points: 1{,}500 Adam steps at learning rate
+$5\times10^{-4}$ with $\lambda=0.1$ and the PDE, terminal and boundary loss weights fixed at their Mode P values. Five seeds are trained and
+their prices averaged.
+
+\subsection{Benchmarks}
+\textbf{Analytical Black--Scholes} gives the exact solution of \eqref{eq:pde} for the same
+inputs. \textbf{Crank--Nicolson} \citep{crank1947practical} solves \eqref{eq:pde} on a
+$400\times200$ grid with the conditions \eqref{eq:bc} and two fully implicit start-up steps
+\citep{rannacher1984finite}; it is run on a random subsample of 2{,}000 test options.
+A \textbf{feed-forward network (FFNN)} with the PINN's architecture maps
+$(x,\tau,r,q,\sigma,\mathbb 1_{\mathrm{call}})$ to $V/K$ and is trained on market quotes only
+(no PDE), refitted every test quarter on 50{,}000 quotes from the previous twelve months
+(3{,}000 Adam steps); it isolates what the physics adds.
+
+\subsection{Evaluation}\label{sec:eval}
+\paragraph{Pricing error.} With $e_i=\hat V_i-V_i^{\mathrm{mkt}}$ against the market mid, we
+report RMSE, MAE, MAPE (on mids of at least 0.50), $R^2$, mean error (bias), the share of prices
+inside the bid--ask spread, and IVRMSE, the RMSE between the implied volatility of the model
+price and the market implied volatility. Solver error is the same set of metrics against
+analytical Black--Scholes with identical inputs. Errors are stratified by forward moneyness,
+days to expiry, option type and regime: the COVID crash (19 February--30 April 2020), the 2022
+bear market (3 January--12 October 2022), calm days (same-day 30-day ATM implied volatility
+below 15\%) and the rest.
+
+\paragraph{Uncertainty.} Options quoted on the same day share the same volatility error, and
+days are autocorrelated. Confidence intervals for RMSE are therefore computed with a
+moving-block bootstrap over trading days \citep{kunsch1989jackknife} (block length 10, 2{,}000
+replications), resampling per-day sums of squared errors.
+
+\paragraph{Forecast comparison.} Pairs of inputs are compared with the Diebold--Mariano test
+\citep{diebold1995comparing} on the daily average of squared-error differentials,
+$d_t=N_t^{-1}\sum_{i\in t}(e_{A,i}^2-e_{B,i}^2)$, with a Newey--West long-run variance
+\citep{newey1987simple} ($\lfloor4(T/100)^{2/9}\rfloor=6$ lags) and the
+\citet{harvey1997testing} small-sample correction. Across the 21 pairs of the seven inputs,
+$p$-values are adjusted with the Holm step-down procedure \citep{holm1979simple}. Volatility
+forecasts themselves are evaluated against forward realised variance (squared close-to-close
+returns) with MSE, QLIKE and the Mincer--Zarnowitz regression
+$RV^2_i=a+b\,\hat\sigma^2_i+u_i$ \citep{mincer1969evaluation}.
+
+\subsection{Hypotheses}
+Following the revised research proposal:
+\begin{hypothesis}\label{h:1} The volatility input significantly affects PINN pricing error.\end{hypothesis}
+\begin{hypothesis}\label{h:2} The relative performance of the inputs differs across moneyness and maturity.\end{hypothesis}
+\begin{hypothesis}\label{h:3} Lagged ATM implied volatility beats GARCH and the LSTM, most strongly at short maturities.\end{hypothesis}
+\begin{hypothesis}\label{h:4} The LSTM helps in changing regimes, while GARCH stays competitive.\end{hypothesis}
+\begin{hypothesis}\label{h:5} The ranking by forecast accuracy differs from the ranking by pricing accuracy because of the volatility risk premium.\end{hypothesis}
+\begin{hypothesis}\label{h:6} In the hybrid PINN, the gap between inputs shrinks as $\lambda$ grows.\end{hypothesis}
+
+% -------------------------------------------------------------------------------------
+\section{Experimental setup}\label{sec:setup}
+The pipeline is written in Python with PyTorch \citep{paszke2019pytorch} (version 2.14.1,
+CUDA~13) and runs in five stages---\texttt{prepare}, \texttt{vol}, \texttt{train-pinn},
+\texttt{price} and \texttt{evaluate}---each saving its output for the next. All experiments ran
+on one laptop (NVIDIA RTX 3050 Ti with 4~GB, 7~GB RAM). Table~\ref{tab:runtime} reports the
+runtimes. A test suite of 20 checks (closed-form prices, parity, absence of look-ahead, PDE
+residual) passes. Code, configuration and figures are in the project repository
+(Section~\ref{sec:availability}).
+
+\begin{table}[t]
+\centering
+\caption{Runtime of each stage on the laptop GPU.}
+\label{tab:runtime}
+\small
+\begin{tabular}{llr}
+\toprule
+Stage & Work & Time\\
+\midrule
+\texttt{prepare} & panel, rates, forwards, implied volatility & 56 s\\
+\texttt{vol} & GARCH, HAR, LSTM (20 quarterly refits $\times$ 5 seeds), IV surfaces & 161 s\\
+\texttt{train-pinn} & Mode P: 10{,}000 Adam + L-BFGS & 384 s\\
+\texttt{price} & all engines; Mode H 16 quarters $\times$ 4 inputs $\times$ 5 seeds & 4 h 53 min\\
+\texttt{evaluate} & metrics, stratification, DM tests & 242 s\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% -------------------------------------------------------------------------------------
+\section{Results}\label{sec:results}
+
+\subsection{The PINN as a Black--Scholes solver}
+On 20{,}000 held-out points with $0.8\le K/S\le1.2$, 7--180 days and the full parameter domain,
+Mode P reaches a mean absolute error of $1.06\times10^{-4}$ of the strike against the closed
+form (RMSE $1.35\times10^{-4}$, maximum $4.06\times10^{-4}$), i.e.\ 0.43 index points on
+average at $K=4000$. On the test options the RMSE against analytical Black--Scholes with the
+same inputs is 0.31--0.37 index points for every volatility input (Figure~\ref{fig:solver}b),
+against 0.006--0.008 for Crank--Nicolson. The hybrid PINN departs from Black--Scholes by
+0.89--2.69 points, as intended, and the data-only FFNN by 19--52 points: without the PDE it is
+not a Black--Scholes solver at all.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{fig8_solver_accuracy.pdf}
+\caption{PINN solver accuracy. (a) PINN versus analytical Black--Scholes prices for identical
+inputs (IV-surface treatment, all test options). (b) RMSE against analytical Black--Scholes by
+engine and input (log scale); the dotted line is Crank--Nicolson.}
+\label{fig:solver}
+\end{figure}
+
+\subsection{Pricing accuracy by volatility input}
+Table~\ref{tab:main} and Figure~\ref{fig:main} give the main result. For every engine the
+ranking is the same: IV surface, then same-day and lagged IV ATM, then GARCH, HAR, LSTM and
+historical volatility. Moving from GARCH to the IV surface reduces the PINN's RMSE by 78\%, from
+33.44 to 7.29 index points. For a given input, Black--Scholes, the physics-only PINN and the
+hybrid PINN are statistically indistinguishable---their confidence intervals overlap almost
+completely---so the solver contributes about 1--5\% of the error and the volatility input the
+rest. Mean errors, IVRMSE and in-spread rates (Table~\ref{tab:main-extra}) tell the same story.
+
+\begin{table}[t]
+\centering
+\caption{Pricing RMSE against the market mid (index points) with 95\% moving-block bootstrap
+confidence intervals over test days. Test period 2020--2023, $n=1{,}993{,}333$. The hybrid PINN
+averages five seeds; the FFNN and the hybrid were run for the four main inputs only.}
+\label{tab:main}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lcccc}
+\toprule
+Volatility input & Black--Scholes & PINN (physics) & PINN hybrid, $\lambda=0.1$ & FFNN (no physics)\\
+\midrule
+IV surface        & 7.28 [5.97, 9.02]    & 7.29 [5.99, 9.03]    & 7.33 [6.03, 9.06]    & 20.22 [17.09, 23.54]\\
+IV ATM (same day) & 22.56 [21.64, 23.55] & 22.51 [21.60, 23.50] & --                   & --\\
+IV ATM            & 23.42 [22.40, 24.58] & 23.37 [22.35, 24.53] & 22.97 [21.96, 24.15] & 21.57 [16.47, 28.00]\\
+GARCH(1,1)        & 33.50 [31.59, 35.49] & 33.44 [31.53, 35.42] & 32.35 [30.47, 34.29] & 29.34 [24.14, 35.88]\\
+HAR-RV            & 34.47 [32.37, 36.61] & 34.42 [32.32, 36.55] & --                   & --\\
+LSTM              & 36.27 [33.30, 39.83] & 36.21 [33.25, 39.76] & 35.07 [32.12, 38.65] & 32.03 [28.40, 36.48]\\
+HV 21d            & 42.69 [35.53, 51.75] & 42.60 [35.44, 51.66] & --                   & --\\
+\midrule
+\multicolumn{5}{l}{\emph{Reference bound:} contract's own same-day IV (oracle): BS 0.19, PINN 0.37, Crank--Nicolson 0.008.}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{fig1_rmse_by_input_ci.pdf}
+\caption{Pricing RMSE against the market mid by volatility input and engine, with 95\%
+moving-block bootstrap confidence intervals over test days.}
+\label{fig:main}
+\end{figure}
+
+\begin{table}[t]
+\centering
+\caption{Further error measures for the physics-only PINN (test period).}
+\label{tab:main-extra}
+\small
+\begin{tabular}{lrrrrrr}
+\toprule
+Input & RMSE & MAE & Bias & MAPE (\%) & IVRMSE (vol pts) & In spread (\%)\\
+\midrule
+IV surface & 7.29 & 4.63 & 0.58 & 8.6 & 1.99 & 21.3\\
+IV ATM     & 23.37 & 18.92 & $-7.29$ & 39.8 & 6.19 & 3.8\\
+GARCH(1,1) & 33.44 & 24.99 & $-19.62$ & 39.2 & 7.82 & 5.1\\
+HAR-RV     & 34.42 & 25.86 & $-19.15$ & 41.8 & 8.04 & 5.0\\
+LSTM       & 36.21 & 26.49 & $-21.14$ & 40.0 & 8.84 & 5.0\\
+HV 21d     & 42.60 & 28.77 & $-13.22$ & 46.4 & 9.57 & 4.7\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Bias, moneyness and maturity}
+Forecast-based inputs underprice systematically (Figure~\ref{fig:dist}): the mean error is
+$-19.6$ points for GARCH, $-21.1$ for the LSTM and $-19.1$ for HAR, against $-7.3$ for lagged IV
+ATM and $+0.6$ for the IV surface. The average input volatility explains why: 17.4\% for GARCH,
+16.8\% for the LSTM, 19.8\% for IV ATM and 23.3\% for the IV surface.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{fig2_error_distribution.pdf}
+\caption{Distribution of pricing errors (model minus market) for the physics-only PINN. Boxes
+span the 25th--75th percentiles, whiskers the 5th--95th; diamonds mark the mean.}
+\label{fig:dist}
+\end{figure}
+
+The errors depend strongly on moneyness (Figure~\ref{fig:mny}). For $K/F$ between 0.80 and 0.90,
+GARCH and the LSTM err by 37.3 and 38.7 points against 5.3 for the IV surface, with biases near
+$-30$: a single volatility cannot reproduce the skew, under which low-strike options trade at
+much higher implied volatility than at-the-money ones. IV ATM shows the mirror image---best of
+the single-volatility inputs near the money (11.9 points) but overpricing high strikes
+(bias $+18.7$ to $+20.6$ for $K/F>1.03$), where implied volatility is below the ATM level. Errors
+also grow with maturity (Figure~\ref{fig:mat}): GARCH rises from 10.8 points at 7--30 days to
+48.2 at 120--180 days, because a given volatility error is multiplied by vega, which increases
+with $\tau$. The IV surface stays between 5.1 and 7.9 points at every maturity.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{fig3_rmse_by_moneyness.pdf}
+\caption{RMSE by forward-moneyness bucket for the physics-only PINN, with 95\% bootstrap
+confidence bands.}
+\label{fig:mny}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{fig4_rmse_by_maturity.pdf}
+\caption{RMSE by days to expiry for the physics-only PINN, with 95\% bootstrap confidence bands.}
+\label{fig:mat}
+\end{figure}
+
+\subsection{Market regimes}
+Table~\ref{tab:regime} and Figure~\ref{fig:time} show the errors over time. In calm markets the
+three time-series forecasts are close (22.2--22.9 points) and close to IV ATM (21.1). In the
+COVID crash the LSTM's error reaches 74.7 points, twice that of GARCH (37.7), and its bias is
+$-58.0$: the forecast stayed low while realised volatility rose above 80\%
+(Figure~\ref{fig:vol}). Historical volatility fails in the opposite direction after the crash
+(RMSE 127.6, bias $+82.8$), because the trailing window still contains the crash days. In the
+2022 bear market, GARCH, HAR and the LSTM all underprice by 26--28 points.
+
+\begin{table}[t]
+\centering
+\caption{RMSE (and bias) in index points by regime, physics-only PINN.}
+\label{tab:regime}
+\small
+\begin{tabular}{lrrrrr}
+\toprule
+Regime & Options & GARCH & LSTM & IV ATM & IV surface\\
+\midrule
+Calm (30-day ATM IV $<15\%$) & 623{,}804 & 22.9 ($-8.0$) & 22.2 ($-5.5$) & 21.1 ($-9.3$) & 4.4 ($+1.4$)\\
+COVID crash 2020 & 73{,}400 & 37.7 ($-14.4$) & 74.7 ($-58.0$) & 31.5 ($-2.3$) & 21.2 ($-1.3$)\\
+Bear market 2022 & 451{,}605 & 38.1 ($-25.8$) & 38.7 ($-26.4$) & 24.6 ($-4.7$) & 7.1 ($+0.2$)\\
+Other & 844{,}524 & 36.7 ($-25.4$) & 38.0 ($-26.7$) & 23.4 ($-7.6$) & 6.7 ($+0.3$)\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{fig5_rmse_over_time.pdf}
+\caption{21-day rolling RMSE of the physics-only PINN (log scale). Shaded: COVID crash and 2022
+bear market.}
+\label{fig:time}
+\end{figure}
+
+\subsection{Accuracy of the volatility forecasts}
+Measured against realised volatility, the time-series forecasts are much closer to implied
+volatility than their pricing errors suggest (Table~\ref{tab:vol}, Figures~\ref{fig:vol} and
+\ref{fig:qlike}). At the 21-day horizon in the test period, GARCH's QLIKE loss (0.657) is close
+to that of IV ATM (0.621), and its mean forecast (18.0\%) is near realised volatility (19.3\%);
+yet GARCH's pricing RMSE is 43\% higher. The LSTM ranks first in the calm 2019 validation year
+(QLIKE 0.231) but last in the test (0.932), with a Mincer--Zarnowitz slope of 1.20 indicating
+forecasts that move too little. Seed dispersion of the LSTM forecast is small (median 0.5
+volatility points at 21 days), so the weakness is not an optimisation artefact.
+
+\begin{table}[t]
+\centering
+\caption{Volatility forecast accuracy at the 21-day horizon against forward realised variance.
+QLIKE: lower is better. MZ: Mincer--Zarnowitz slope (1 is ideal).}
+\label{tab:vol}
+\small
+\begin{tabular}{lrrrrrr}
+\toprule
+ & \multicolumn{2}{c}{Validation 2019} & \multicolumn{4}{c}{Test 2020--2023}\\
+\cmidrule(lr){2-3}\cmidrule(lr){4-7}
+Model & QLIKE & RMSE (vol) & QLIKE & RMSE (vol) & Mean forecast & MZ slope\\
+\midrule
+GARCH(1,1) & 0.270 & 0.047 & 0.657 & 0.111 & 0.180 & 0.80\\
+LSTM       & 0.231 & 0.041 & 0.932 & 0.127 & 0.170 & 1.20\\
+IV ATM     & 0.285 & 0.047 & 0.621 & 0.110 & 0.196 & 1.01\\
+HAR-RV     & 0.286 & 0.048 & 0.723 & 0.117 & 0.179 & 1.05\\
+HV 21d     & 0.650 & 0.072 & 0.756 & 0.137 & 0.193 & 0.27\\
+\midrule
+\multicolumn{7}{l}{Mean realised volatility: 0.113 (validation), 0.193 (test).}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{fig6_vol_forecasts_vs_realised.pdf}
+\caption{Median input volatility for near-the-money options with 21--42 days to expiry, against
+SPX realised volatility over the next 21 trading days.}
+\label{fig:vol}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{fig10_vol_forecast_qlike.pdf}
+\caption{QLIKE loss of the variance forecasts by horizon: (a) validation 2019; (b) test 2020--2023.}
+\label{fig:qlike}
+\end{figure}
+
+\subsection{Statistical significance}
+Figure~\ref{fig:dm} reports the Diebold--Mariano statistics for every pair of inputs. Both
+implied-volatility inputs beat GARCH, HAR and the LSTM with Holm-adjusted $p<10^{-9}$, and
+historical volatility with $p<0.005$ (e.g.\ IV ATM versus GARCH: $DM=-10.5$; IV surface versus IV ATM: $DM=-27.7$).
+Among the time-series forecasts, GARCH beats HAR (Holm $p=0.011$), but GARCH versus the LSTM
+($DM=-2.18$, raw $p=0.029$, Holm $p=0.15$), GARCH versus historical volatility and the LSTM
+versus HAR are not significant after correction.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.85\textwidth]{fig7_dm_test_matrix.pdf}
+\caption{Diebold--Mariano statistics on daily squared pricing errors (physics-only PINN); negative
+values mean the row input is more accurate. Stars: Holm-adjusted $p<0.05$, $0.01$, $0.001$.}
+\label{fig:dm}
+\end{figure}
+
+\subsection{Hybrid PINN and the data-only control}
+Fitting recent market prices with $\lambda=0.1$ moves the PINN only slightly toward the market:
+GARCH from 33.44 to 32.35 and the LSTM from 36.21 to 35.07 (about 3\%), IV ATM from 23.37 to
+22.97, and the IV surface not at all (Figure~\ref{fig:seeds}). Seed-to-seed variation is small
+(GARCH 32.13--32.67), with one IV-surface seed at 7.87 against 7.29--7.31 for the others.
+
+The data-only FFNN gives a more nuanced picture. With the IV surface it is far worse than the
+PINN (20.2 against 7.3), but with the single-volatility inputs it is slightly better on market
+RMSE (GARCH 29.3 against 33.4, LSTM 32.0 against 36.2, IV ATM 21.6 against 23.4), with wide
+confidence intervals and a positive bias. Trained directly on market quotes, it can partly learn
+the skew and the risk premium as functions of moneyness and maturity, information the PDE-bound
+PINN cannot use when the input itself does not carry it.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{fig9_hybrid_seed_spread.pdf}
+\caption{RMSE of each of the five hybrid-PINN seeds (dots) against the physics-only PINN (bar).}
+\label{fig:seeds}
+\end{figure}
+
+\subsection{Summary of the hypotheses}
+Table~\ref{tab:hyp} summarises the evidence.
+
+\begin{table}[t]
+\centering
+\caption{Status of the hypotheses after the first full run.}
+\label{tab:hyp}
+\small
+\begin{tabularx}{\textwidth}{lYl}
+\toprule
+ & Evidence & Status\\
+\midrule
+\ref{h:1} & RMSE ranges from 7.3 to 42.6 across inputs; IV versus GARCH/LSTM significant at Holm $p<10^{-9}$ & Supported\\
+\ref{h:2} & Gaps largest in the put wing ($K/F<0.97$) and at long maturities; IV ATM ranks below GARCH for $K/F>1.03$ & Supported\\
+\ref{h:3} & IV ATM beats GARCH and LSTM overall, but the advantage \emph{grows} with maturity (1.9 points at 7--30 days, 16.3 at 120--180 days) & First part supported; maturity part rejected\\
+\ref{h:4} & LSTM worst in the COVID crash (74.7 vs 37.7); close to GARCH in calm markets & Not supported\\
+\ref{h:5} & GARCH nearly matches IV ATM on QLIKE (0.657 vs 0.621) but not on pricing (33.4 vs 23.4); forecast-based inputs biased by about $-20$ points & Supported (indicative)\\
+\ref{h:6} & Only $\lambda=0.1$ was run & Not yet tested\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+% -------------------------------------------------------------------------------------
+\section{Discussion}\label{sec:discussion}
+
+\paragraph{The solver is not the bottleneck.} The physics-only PINN reproduces Black--Scholes
+to about 0.3 index points, while the choice of volatility moves the error by up to 35 points.
+For the research question this means that a PINN inherits the volatility error of its input
+essentially one for one: the physics-informed loss neither amplifies nor absorbs it. This
+answers the robustness question in the problem statement---under Black--Scholes dynamics the PDE
+constraint propagates the volatility error---and it implies that conclusions about volatility
+inputs drawn with a PINN transfer to the closed form and vice versa. The value of a PINN lies
+elsewhere: in models without closed forms and in fast, differentiable surrogates.
+
+\paragraph{Why implied volatility wins.} Implied volatility is extracted from the same market the
+model is asked to match, so it already contains the volatility risk premium
+\citep{carr2009variance,bollerslev2009expected}; the surface version also contains the skew. A
+time-series forecast targets realised volatility, which is lower on average, and gives one
+number per maturity. The comparison of forecast and pricing accuracy (Table~\ref{tab:vol} versus
+Table~\ref{tab:main}) supports this reading: GARCH forecasts realised variance almost as well as
+IV ATM but prices options much worse, and the biases are negative across the board. The raw
+comparison therefore mixes three effects---forecasting skill, the smile and the risk
+premium---which the proposed follow-up experiments separate (Section~\ref{sec:conclusion}).
+
+\paragraph{Why the LSTM failed.} The LSTM was trained on 1{,}700--2{,}900 daily samples since
+2012, with return-based features only and quarterly refits. It learned the calm regime of the
+late 2010s and reacted slowly to the 2020 shock, whereas GARCH updates its conditional variance
+every day. A forecaster that ranks first in a calm validation year and last in a volatile test
+period is a warning against selecting volatility models on a single tranquil year. The result
+concerns this configuration, not deep learning in general.
+
+\paragraph{Physics versus data.} The data-only network beats the PINN when the volatility input
+is uninformative about the smile and loses badly when the input already carries it. A hybrid
+PINN with a larger data weight could combine both strengths; with $\lambda=0.1$ the data term
+is too weak to matter, which motivates the $\lambda$ grid of the follow-up work.
+
+\paragraph{Practical guidance.} Where option quotes are available, the previous day's
+implied-volatility surface is the best input by a wide margin. Where only return data are
+available, GARCH is as good as or better than HAR and the LSTM, but practitioners should expect
+systematic underpricing of about 20 index points on SPX, concentrated in long-dated and
+out-of-the-money put options.
+
+% -------------------------------------------------------------------------------------
+\section{Limitations}\label{sec:limits}
+\begin{itemize}
+  \item \textbf{Model.} The governing equation is Black--Scholes with one constant volatility
+        per contract; it cannot reproduce the smile, which is why the smile-carrying input wins.
+        Stochastic-volatility dynamics \citep{heston1993closed} are outside the scope.
+  \item \textbf{Sample.} Only SPX monthly European options (2012--2023), end-of-day mids and a
+        test period dominated by two stress episodes. Weekly SPXW options are not yet used, and
+        AM- and PM-settled series can be separated only by date rule.
+  \item \textbf{Forecasts.} The realised-variance proxy uses squared close-to-close returns
+        (no intraday data); the LSTM configuration was not tuned, and GJR-GARCH is implemented
+        but not reported.
+  \item \textbf{PINN.} One Mode P network trained with one seed; one hybrid weight
+        ($\lambda=0.1$); inputs outside the training domain are clipped (at most 0.03\% for the
+        main inputs).
+  \item \textbf{Inference.} Results are for one period and one market; the 21 pairwise tests are
+        Holm-adjusted, but a model confidence set \citep{hansen2011model} has not yet been
+        computed.
+  \item \textbf{Scope of evaluation.} Greeks, hedging performance and computational speed are
+        not evaluated.
+\end{itemize}
+
+% -------------------------------------------------------------------------------------
+\section{Conclusion and future work}\label{sec:conclusion}
+Holding a physics-informed neural network fixed and varying only its volatility input, we find
+on two million SPX options that the input determines pricing accuracy: from 7.3 index points
+with the lagged implied-volatility surface to 23.4 with lagged ATM implied volatility, 33.4 with
+GARCH and 36.2 with an LSTM. The PINN itself is within 0.3 points of the analytical solution, so
+it transmits volatility error rather than correcting it, and a weakly weighted market-data term
+changes little. Implied-volatility inputs win because they carry the volatility risk premium
+and, in the surface version, the skew; the LSTM loses because it adapted too slowly to the 2020
+crash.
+
+Follow-up experiments are specified and coded in the project's improvement plan: (i)
+smile-adjusted treatments, $\sigma_i=\hat\sigma_{\mathrm{forecast}}(T)\,\IV_{\mathrm{surface}}
+(K,T)/\IV_{\mathrm{ATM}}(T)$, and (ii) risk-premium-adjusted treatments,
+$\sigma_i=k_t\,\hat\sigma_{\mathrm{forecast}}(T)$ with $k_t$ estimated from the previous twelve
+months, to test whether the gap between forecast-based and implied inputs shrinks by at least
+half (sub-question SQ8, hypothesis H7); (iii) a stronger LSTM with monthly refits, a longer
+history and implied-volatility features; (iv) a grid $\lambda\in\{0.01,0.1,1,10\}$ for the
+hybrid PINN (\ref{h:6}); (v) a robustness run on weekly SPXW options; (vi) a tighter
+physics-only PINN; and (vii) multiple-testing control with a model confidence set. Extensions to
+Greeks and hedging, to the Heston model and to American options are natural next steps.
+
+% -------------------------------------------------------------------------------------
+\section*{Data and code availability}\label{sec:availability}
+\addcontentsline{toc}{section}{Data and code availability}
+The OptionsDX data are licensed and cannot be redistributed; the cleaning script, the full
+pipeline, the configuration of this run, the figure-generation script and all aggregated
+results are in the project repository (\url{https://github.com/apnt-nap/pinn-option-pricing},
+branch \texttt{claude/pinn-research-pipeline-4u075w}). Treasury yields are public (FRED).
+
+\section*{Author contributions}
+\addcontentsline{toc}{section}{Author contributions}
+[To be completed by the authors.]
+
+\section*{Acknowledgements}
+\addcontentsline{toc}{section}{Acknowledgements}
+[To be completed by the authors.]
+
+\bibliographystyle{plainnat}
+\bibliography{references}
+
+% -------------------------------------------------------------------------------------
+\clearpage
+\appendix
+\section{Data cleaning}\label{app:cleaning}
+
+\begin{table}[!h]
+\centering
+\caption{First-pass cleaning of the raw OptionsDX files (filters applied in order; each option
+counted at its first failure).}
+\label{tab:cleaning}
+\small
+\begin{tabular}{llrr}
+\toprule
+Filter & Rule & Removed & Share (\%)\\
+\midrule
+Closed day & quote date is not an NYSE trading day & 161{,}756 & 0.54\\
+Missing quote & bid or ask blank & 2{,}058 & 0.01\\
+Days to expiry & $7\le\mathrm{DTE}\le365$ & 5{,}193{,}539 & 17.23\\
+Moneyness & $0.8\le K/S\le1.2$ & 7{,}374{,}048 & 24.46\\
+Zero bid & bid $>0$ & 281{,}054 & 0.93\\
+Crossed or locked & ask $>$ bid & 495 & 0.00\\
+Minimum mid & mid $\ge0.375$ & 515{,}466 & 1.71\\
+Invalid vendor IV & IV in $(0.01,3)$ & 1{,}914{,}446 & 6.35\\
+\midrule
+Kept & & 14{,}706{,}832 & 48.78\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The study panel then applies the monthly-expiry rule (Section~\ref{sec:dating}) and the filters
+of Section~\ref{sec:data}: from 4{,}474{,}256 monthly options, the days-to-expiry range
+($\le180$) removes 919{,}466, forward moneyness 13{,}451, relative spread 235{,}488, static
+no-arbitrage 21{,}513 and failed implied-volatility inversion 14, leaving 3{,}284{,}324.
+
+\section{Hyperparameters}\label{app:hyper}
+\begin{table}[!h]
+\centering
+\caption{Settings of the reported run.}
+\small
+\begin{tabularx}{\textwidth}{lY}
+\toprule
+Component & Setting\\
+\midrule
+Splits & training 2012--2018, validation 2019, test 2020--2023\\
+GARCH / HAR & expanding window, monthly refit, $\ge750$ observations\\
+LSTM & 60-day sequences, 1 layer $\times$ 32 units, QLIKE, Adam $10^{-3}$, weight decay $10^{-5}$, batch 128, $\le60$ epochs, patience 10, 5 seeds, quarterly refit\\
+Implied volatility & OTM quotes of $t^-$; ATM band $|k|\le0.10$; quadratic smile on $|k|\le0.25$ ($\ge5$ points); total-variance interpolation in $\tau$\\
+PINN network & 5 layers $\times$ 64 $\tanh$, canonical inputs \eqref{eq:canonical}, Xavier normal\\
+PINN domain & $x\in[-2.5,2.5]$, $\tau\in[0,0.55]$, $\sigma\in[0.05,0.90]$, $r\in[0,0.07]$, $q\in[-0.02,0.06]$\\
+Mode P & 8{,}192 / 2{,}048 / 1{,}024 interior / terminal / boundary points, resampled every 250 steps; kink fraction 0.2; 10{,}000 Adam steps ($2\times10^{-3}$, cosine), 1{,}500 L-BFGS; weights $(1,10,1)$; $v_0=0.05$; Dirichlet far field\\
+Mode H & $\lambda=0.1$, 12-month window, quarterly blocks, 20{,}000 quotes, 4{,}096 collocation points, 1{,}500 Adam steps ($5\times10^{-4}$), 5 seeds\\
+FFNN & same network, 50{,}000 quotes, 3{,}000 Adam steps ($10^{-3}$, cosine)\\
+Crank--Nicolson & $400\times200$ grid, Rannacher start, 2{,}000-option subsample\\
+Evaluation & MAPE on mids $\ge0.50$; DM on daily squared errors, Newey--West, HLN, Holm; block bootstrap (block 10, 2{,}000 replications)\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\end{document}
