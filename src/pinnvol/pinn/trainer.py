@@ -169,7 +169,7 @@ def train_mode_p(cfg: dict, seed: int = 0, device: torch.device | None = None,
 
 def _data_tensors(d: dict[str, np.ndarray], dtype: torch.dtype, device: torch.device) -> dict[str, torch.Tensor]:
     out = {k: torch.as_tensor(d[k], dtype=dtype, device=device) for k in ("x", "tau", "r", "q", "sigma", "u_mkt")}
-    out["is_call"] = torch.as_tensor(d["is_call"], dtype=torch.bool, device=device)
+    out["is_call"] = torch.as_tensor(np.array(d["is_call"], dtype=bool), device=device)
     return out
 
 
@@ -221,7 +221,7 @@ class FFNNPricer(nn.Module):
         dt, dev = self.lo.dtype, self.lo.device
         t = [torch.as_tensor(np.asarray(c, dtype=np.float64), dtype=dt, device=dev)
              for c in (np.log(np.asarray(S) / np.asarray(K)), tau, r, q, sigma)]
-        u = self.forward(*t, torch.as_tensor(np.asarray(is_call, bool), device=dev))
+        u = self.forward(*t, torch.as_tensor(np.array(is_call, dtype=bool), device=dev))
         return np.asarray(K) * u.double().cpu().numpy()
 
 

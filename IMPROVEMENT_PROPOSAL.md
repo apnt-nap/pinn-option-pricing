@@ -10,13 +10,13 @@ Update this table as work happens (Claude does it after each item).
 
 | ID | Status | Run folder | Result (vs baseline) | Date |
 |---|---|---|---|---|
-| E1 | proposed | — | — | — |
-| E3 | proposed | — | — | — |
-| E2 | proposed | — | — | — |
-| B1 | proposed | — | — | — |
-| B2 | proposed | — | — | — |
-| A5 | proposed | — | — | — |
-| C1 | proposed | — | — | — |
+| E1 | done | runs/E3_check, runs/phase1 | Log lines stamped `[HH:MM:SS +h:mm:ss]` and flushed live; Crank-Nicolson and every quarterly Mode H/FFNN block checkpointed in `price_blocks/` and resumed when settings match (tested). Predictions kept as pickle (Parquet/float32 dropped to keep results bit-identical). | 2026-10-06 |
+| E3 | done | runs/E3_check | `price.base_run` / `only_engines` / `only_treatments`: re-pricing GARCH with BS + Mode P + Crank-Nicolson took **91 s** (vs ≈ 5 h) and matched runs/main **bit for bit**. | 2026-10-06 |
+| E2 | done | runs/phase1 | `requirements-lock.txt` added; each command appends git commit, package versions, CUDA and GPU to `run_info.json`. | 2026-10-06 |
+| B1 | done | runs/phase1 | `p_holm` in dm_tests.csv; `mcs.csv` (MCS, all days and per regime); `dm_tests_stratified.csv` (per regime and maturity). 90% MCS = **IV surface only** (others p ≤ 0.005). GARCH vs LSTM: n.s. overall (Holm 0.15), **LSTM better in calm markets (Holm 0.016), GARCH better in the COVID crash (Holm 0.04)**; IV ATM vs GARCH n.s. in the crash (Holm 0.28). | 2026-10-06 |
+| B2 | done | runs/phase1 | Vega-weighted RMSE (vol points, no inversion needed) and IVRMSE in the headline table; RMSE-by-maturity table in report.md. PINN VW-RMSE: IV surface 1.49, IV ATM 4.61, GARCH 6.03, HAR 6.24, LSTM 6.69. | 2026-10-06 |
+| A5 | done | runs/phase1 | `evaluation.reference_bounds` (default: contract same-day IV): separate table in report.md, excluded from DM tests and the MCS. All other numbers identical to runs/main. | 2026-10-06 |
+| C1 | done | — | 'Monthly expiry dating' section added to `data-profile/spx_data_profile.md`; repo README warns as well. | 2026-10-06 |
 | A1 | proposed | — | — | — |
 | A2 | proposed | — | — | — |
 | A3 | proposed | — | — | — |

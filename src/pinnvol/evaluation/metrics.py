@@ -62,6 +62,20 @@ def market_extras(pred: ArrayLike, bid: ArrayLike, ask: ArrayLike, iv_pred: Arra
     return out
 
 
+def vega_weighted_rmse(pred: ArrayLike, ref: ArrayLike, vega: ArrayLike) -> float:
+    r"""Vega-weighted RMSE in volatility points,
+    $100\sqrt{\sum_i \nu_i (e_i/\nu_i)^2 / \sum_i \nu_i} = 100\sqrt{\sum_i e_i^2/\nu_i / \sum_i \nu_i}$.
+
+    $e_i/\nu_i$ is the first-order implied-volatility error of a price error $e_i$; weighting by
+    vega $\nu_i$ (at the market implied volatility) counts each option by how well its price
+    identifies volatility, so low-vega wings do not dominate and no inversion is needed.
+    """
+    e = np.asarray(pred, dtype=np.float64) - np.asarray(ref, dtype=np.float64)
+    nu = np.asarray(vega, dtype=np.float64)
+    ok = np.isfinite(e) & np.isfinite(nu) & (nu > 0)
+    return float(100 * np.sqrt(np.sum(e[ok] ** 2 / nu[ok]) / np.sum(nu[ok]))) if ok.any() else np.nan
+
+
 def vol_forecast_metrics(var_hat: ArrayLike, rv2: ArrayLike) -> dict[str, float]:
     """MSE on variance, QLIKE, RMSE on volatility, and Mincer-Zarnowitz (a, b, R^2)."""
     f, y = np.asarray(var_hat, dtype=np.float64), np.asarray(rv2, dtype=np.float64)

@@ -134,6 +134,14 @@ DEFAULTS: dict[str, Any] = {
         "crank_nicolson": {"enabled": True, "n_sample": 2000, "nx": 400, "nt": 200},
         "ffnn": {"enabled": True, "steps": 3000, "lr": 1.0e-3, "n_data": 50000},
     },
+    "price": {
+        # Re-price only part of an earlier run: columns for these engines and treatments are
+        # computed on the base run's exact test sample and merged into a copy of its predictions.
+        "base_run": None,         # e.g. "runs/main"
+        "only_engines": None,     # subset of [bs, pinn_p, cn, pinn_h, ffnn]; None = all
+        "only_treatments": None,  # subset of treatments; None = all of `treatments`
+        "resume": True,           # reuse finished quarterly blocks saved in <output_dir>/price_blocks/
+    },
     "evaluation": {
         "mape_min_price": 0.5,
         "maturity_buckets": [7, 30, 60, 120, 180],
@@ -144,6 +152,10 @@ DEFAULTS: dict[str, Any] = {
         },
         "calm_atm_iv": 0.15,  # "calm" regime: same-day 30-day ATM IV below this
         "dm_loss": "squared",  # "squared" | "absolute"
+        # Inputs that use the target itself: reported separately, never ranked or tested.
+        "reference_bounds": ["iv_contract_same_day"],
+        "dm_strata_engines": ["bs", "pinn_p"],  # DM tests within each regime and maturity bucket
+        "mcs": {"alpha": 0.10, "block": 10, "reps": 2000},  # model confidence set (Hansen et al., 2011)
     },
 }
 

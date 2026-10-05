@@ -59,6 +59,30 @@ Mode P PINN (about 30-60 minutes; a CUDA GPU is used automatically when present)
 fine-tuning (treatments x seeds x 16 test quarters). `sample.max_options_per_day` subsamples
 the test set if pricing takes too long; `pinn.mode_h.enabled: false` skips Mode H.
 
+### Long runs, partial re-pricing and reproducibility
+
+- **Logs.** Every output line is stamped with wall-clock and elapsed time and flushed at once,
+  so `nohup ... > runs/x.log` shows progress live (`--no-timestamps` turns the stamps off).
+- **Resume.** `price` saves the Crank-Nicolson subsample and every finished quarterly Mode H/FFNN
+  block in `<output_dir>/price_blocks/`, with a signature of the settings. A restarted run reuses
+  matching blocks and recomputes the rest (`price.resume: false` disables this).
+- **Re-price only what changed.** Point a new run at a finished one and name the engines and
+  inputs to compute; everything else is copied, on exactly the same test options:
+
+  ```yaml
+  paths: {output_dir: runs/A1}
+  price:
+    base_run: runs/main
+    only_engines: [bs, pinn_p, cn]     # of bs, pinn_p, cn, pinn_h, ffnn
+    only_treatments: [garch_smile]
+  ```
+
+  The Mode P network, `panel_vol.pkl` and `predictions.pkl` are read from `base_run` when the new
+  folder has none, so `evaluate` alone can also be re-run into a new folder. Re-pricing one input
+  with BS, Mode P and Crank-Nicolson takes about 90 s instead of about 5 h.
+- **Environment.** `requirements-lock.txt` pins the exact package versions of the reported run,
+  and every command appends its git commit, package versions and GPU to `<output_dir>/run_info.json`.
+
 ### Try it without the real data
 
 ```bash
