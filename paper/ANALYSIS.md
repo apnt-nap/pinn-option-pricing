@@ -444,3 +444,16 @@ Author contributions, Acknowledgements, ethics and AI-use statements, the adviso
 verification of the three new and four older references, and the new experiments: Greeks, speed,
 A1/A2, the λ sweep, robustness, the PINN ablation and the model confidence set (I8–I11, G10).
 Float placement (M15) was not changed.
+
+### Additions of 10 October 2026 (second pass): items promised in the project concept
+
+`main.pdf` rebuilt: 22 pages, no undefined references, no overfull boxes. All numbers are from
+existing run outputs (`runs/phase1/dm_tests_stratified.csv`, `runs/main/metrics_market.csv`,
+`runs/main/pinn_mode_p.json`).
+
+| Addition | Where | Numbers |
+|---|---|---|
+| GARCH vs LSTM by regime | Section 6.4, H4 row of Table `tab:hyp`, "Why the LSTM failed", Conclusion; method noted in Section 4.5 | Calm: LSTM better, 22.2 vs 22.9, DM 2.81, Holm p = 0.016, 317 days. COVID crash: GARCH better, 37.7 vs 74.7, DM −2.89, Holm p = 0.040, 51 days. Bear 2022: Holm p = 0.38. Other days: Holm p = 0.069. IV ATM vs GARCH in the crash: Holm p = 0.28. Holm is applied within each regime. |
+| H4 status | Table `tab:hyp` | "Not supported (reversed)". |
+| R² column | Table `tab:main-extra`, one sentence in 6.2 | IV surface 0.9989, IV ATM 0.9884, GARCH 0.9762, HAR 0.9748, LSTM 0.9721, HV 21d 0.9614. Column headers shortened to fit. |
+| PDE residual | Section 6.1 | Final weighted mean squared residual on collocation points 1.6e-6; terminal term 6.8e-9; boundary term 2.8e-8. These are training-sample values from the training log; a held-out residual was not computed. |
