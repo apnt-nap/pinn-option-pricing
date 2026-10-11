@@ -41,12 +41,113 @@ on the Pricing Accuracy of a Physics-Informed Neural Network for European Option
 equation each file implements, and the path a volatility number takes from a forecasting model
 to a PINN price and then to an error metric. Every equation below was read off the source file
 named next to it. Short module paths such as \path{pinn/loss.py} are under
-\path{code/src/pinnvol/}; all other paths are relative to \path{code/}. The guide describes the working tree
-on top of commit \code{54631ae}, including the not-yet-committed smile and risk-premium
-adjustments (\path{src/pinnvol/vol/adjusted.py}).
+\path{code/src/pinnvol/}; all other paths are relative to \path{code/}. Section~\ref{sec:quick}
+is for teammates who want to run the code; the later sections explain what it does.
+
+\textbf{Not yet committed.} The guide describes the working tree on the team laptop on
+11 October 2026. The smile and risk-premium adjustments are in that working tree but
+\emph{not in the repository}: the \code{adjust} stage, \path{src/pinnvol/vol/adjusted.py},
+\path{configs/A1A2.yaml} and their two tests. On a fresh clone \code{python -m pinnvol adjust}
+stops with ``invalid choice''. Everything else in this guide works from the repository.
 
 \tableofcontents
 \newpage
+
+% ---------------------------------------------------------------------------
+\section{Quick start}\label{sec:quick}
+
+\subsection{Install}
+The laptop's system Python has no \code{pip}, so the environment is made with \code{uv}. Keep
+the environment \emph{outside} the OneDrive folder.
+{\small
+\begin{verbatim}
+git clone https://github.com/apnt-nap/pinn-option-pricing.git code
+cd code
+uv venv ~/.venvs/pinnvol
+source ~/.venvs/pinnvol/bin/activate
+uv pip install -e ".[dev]"     # numpy, pandas, scipy, torch, pyyaml, pytest
+pytest                         # 29 tests in this working tree, about 1 minute
+\end{verbatim}}
+\path{requirements-lock.txt} pins the exact package versions of the reported run
+(\code{uv pip install -r requirements-lock.txt}).
+
+\subsection{Try it without the real data}
+{\small
+\begin{verbatim}
+python -m pinnvol synth -c configs/synthetic.yaml   # writes a synthetic market
+python -m pinnvol all   -c configs/synthetic.yaml   # every stage, about 15 minutes on CPU
+\end{verbatim}}
+The sizes in \path{configs/synthetic.yaml} are tiny for speed; do not read results from it.
+
+\subsection{Run the full study}
+Run every command from the \path{code/} folder. The cleaned data must be one level up, in
+\path{../data-clean/} (Section~\ref{sec:data}); \path{configs/default.yaml} points there.
+{\small
+\begin{verbatim}
+python -m pinnvol fetch-rates -c configs/default.yaml   # once; FRED yields, no API key
+python -m pinnvol prepare     -c configs/default.yaml   # 56 s
+python -m pinnvol vol         -c configs/default.yaml   # 161 s
+python -m pinnvol train-pinn  -c configs/default.yaml   # 384 s
+python -m pinnvol price       -c configs/default.yaml   # 4 h 53 min
+python -m pinnvol evaluate    -c configs/default.yaml   # 242 s
+# or the five stages in one go (does not include adjust):
+python -m pinnvol all -c configs/default.yaml
+\end{verbatim}}
+Times are from the reported run on the team laptop (NVIDIA RTX 3050 Ti with 4 GB, 7 GB RAM); a
+GPU is used automatically when present. Results land in \path{runs/main/}; open
+\path{runs/main/report.md} first. For the long \code{price} stage, run it in the background and
+read the log:
+{\small
+\begin{verbatim}
+nohup python -m pinnvol price -c configs/default.yaml > runs/price.log 2>&1 &
+tail -f runs/price.log
+\end{verbatim}}
+If it stops, start the same command again: finished quarterly blocks are reused.
+
+\subsection{Change one thing and re-price in minutes}\label{sec:partial}
+A new run can borrow everything from a finished one and compute only what you name. Make a
+small config such as
+{\small
+\begin{verbatim}
+paths: {output_dir: runs/my_check}
+price:
+  base_run: runs/main
+  only_engines: [bs, pinn_p, cn]      # of bs, pinn_p, cn, pinn_h, ffnn
+  only_treatments: [garch]
+\end{verbatim}}
+and run \code{price} then \code{evaluate} with it. Re-pricing one input with these three engines
+takes about 90 seconds and reproduces \path{runs/main} exactly
+(\path{configs/E3_check.yaml} is this check).
+
+\subsection{Rebuild the figures, the paper and the reports}
+{\small
+\begin{verbatim}
+python reports/paper_figures.py --run runs/main    # about 5 min; reports/paper_figures/
+cp reports/paper_figures/*.pdf paper/figures/
+cd paper && pdflatex main && bibtex main && pdflatex main && pdflatex main
+cd ../docs/code-guide && pdflatex code_guide && pdflatex code_guide  # this guide
+\end{verbatim}}
+After a new run, the numbers in \path{paper/main.tex} must be updated by hand. The DS2 report is
+outside the repository, in \path{../ds/DS2/} (\code{python make_diagrams.py}, then
+\code{pdflatex DS2_Report} twice). The laptop's TeX installation is minimal: keep to the
+packages already used.
+
+\subsection{Troubleshooting}
+These are the problems met so far on the team laptop (Windows with WSL). Please add new ones here.
+\begin{itemize}\setlength{\itemsep}{1pt}
+\item \textbf{\code{pip} is missing in WSL.} Installing it needs \code{sudo}. Use \code{uv} as above.
+\item \textbf{``Read-only file system'' in the middle of an install.} Close the terminals, run
+      \code{wsl --shutdown} in Windows PowerShell, reopen WSL and repeat the install.
+\item \textbf{A long run stopped overnight.} Laptop sleep stops it; a locked screen does not. Turn
+      sleep off while pricing, then restart the command to resume.
+\item \textbf{GPU out of memory.} The 4 GB card is shared with other programs. Close them, or
+      lower the batch sizes in the config.
+\item \textbf{Slow or failing installs under OneDrive.} The project folder is synced by OneDrive;
+      keep the environment in \path{~/.venvs/}, not inside the project.
+\item \textbf{\code{invalid choice: 'adjust'}.} You are on a clone without the uncommitted
+      adjustment code (see the note on page 1).
+\item \textbf{Rates not found.} Run \code{fetch-rates} once; it writes \path{data-external/fred/}.
+\end{itemize}
 
 % ---------------------------------------------------------------------------
 \section{The pipeline in one picture}
@@ -64,6 +165,9 @@ The package is run as \code{python -m pinnvol <stage> -c configs/<file>.yaml}
 \put(92,30){\framebox(24,12){\shortstack{\textbf{price}\\\scriptsize 5 engines}}}
 \put(138,30){\framebox(24,12){\shortstack{\textbf{evaluate}\\\scriptsize tables, tests}}}
 \put(92,4){\framebox(24,12){\shortstack{\textbf{train-pinn}\\\scriptsize Mode P}}}
+\put(46,4){\dashbox{1}(24,12){\shortstack{\textbf{adjust}\\\scriptsize optional}}}
+\put(54,30){\vector(0,-1){14}}
+\put(62,16){\vector(0,1){14}}
 \put(24,36){\vector(1,0){22}}
 \put(70,36){\vector(1,0){22}}
 \put(116,36){\vector(1,0){22}}
@@ -82,6 +186,10 @@ The package is run as \code{python -m pinnvol <stage> -c configs/<file>.yaml}
 \toprule
 Stage & Entry point & What it produces \\
 \midrule
+\code{synth} & \path{data/synthetic.py} \code{make_synthetic_dataset} &
+  A synthetic market in the cleaned-file format, for testing without the licensed data. \\
+\code{fetch-rates} & \path{data/rates.py} \code{download_fred} &
+  FRED Treasury yields as CSV files in \code{paths.rates_dir}. Run once. \\
 \code{prepare} & \path{pipeline/prepare.py} \code{prepare_panel} &
   One row per option with $S, K, \tau, r, q, F$, mid, bid, ask and market implied volatility. \\
 \code{vol} & \path{pipeline/volatility.py} \code{build_volatility} &
@@ -94,8 +202,14 @@ Stage & Entry point & What it produces \\
   A price column \code{V_<engine>_<input>} for every engine and every volatility input on the test options. \\
 \code{evaluate} & \path{pipeline/report.py} \code{evaluate} &
   Error metrics, stratified tables, Diebold--Mariano tests, model confidence set, \code{report.md}. \\
+\code{all} & \path{cli.py} &
+  Runs \code{prepare}, \code{vol}, \code{train-pinn}, \code{price}, \code{evaluate} in order. It does \emph{not} run \code{adjust}. \\
 \bottomrule
 \end{tabularx}
+
+Options for every command: \code{-c <file>} (the YAML config), \code{--threads <n>} (CPU threads
+for PyTorch) and \code{--no-timestamps} (plain log lines). \code{adjust} is optional and sits
+between \code{vol} and \code{price}; it is not yet committed.
 
 The sample split is set in \path{src/pinnvol/config.py}: data from 2012, training to
 2018-12-31, validation to 2019-12-31, test 2020-01-01 to 2023-12-31. Volatility forecasts start
@@ -138,7 +252,7 @@ File (under \path{src/pinnvol/}) & Role \\
 \code{evaluation/stats.py} & Diebold--Mariano test, Holm adjustment, model confidence set. \\
 \code{evaluation/stratify.py} & Maturity, moneyness and regime buckets. \\
 \midrule
-\code{pipeline/*.py} & The stages of Section 1, which call the modules above. \\
+\code{pipeline/*.py} & The stages of Section 2, which call the modules above. \\
 \bottomrule
 \end{longtable}
 
@@ -152,7 +266,9 @@ LaTeX paper).
 
 This section lists, for every main function, the parameters it takes and what it returns.
 Defaults shown are those in the function signature or in \code{DEFAULTS}
-(\path{src/pinnvol/config.py}). Later sections give the equations.
+(\path{src/pinnvol/config.py}); where the two differ, both are given. The pipeline always uses
+the config value, so the function's own default matters only if you call the function yourself.
+Later sections give the equations.
 
 \subsection{Symbols and units}
 
@@ -174,11 +290,17 @@ $k$ & \code{k} & Forward log-moneyness of the strike, $\ln(K/F)$; used for the s
 $\sigma$ & \code{sigma}, \code{sigma_<m>} & Annualised volatility (decimal, e.g.\ 0.20). \\
 $V$ & \code{V_<engine>_<m>}, \code{mid} & Option price (index points). \\
 $u$ & \code{u}, \code{u_mkt} & Scaled price $V/K$ (dimensionless). \\
-$r_t$ & \code{log_return} & Daily log return of SPX (decimal). \\
+$R_t$ & \code{log_return} & Daily log return of SPX (decimal). Capital, to keep $r$ for the rate. \\
 $\sigma^{\text{imp}}$ & \code{iv_mkt} & Implied volatility of the market mid. \\
 $\1_{\text{call}}$ & \code{is_call} & True for a call, false for a put. \\
 \bottomrule
 \end{tabularx}}
+
+\textbf{Guide, code and paper.} The symbols follow the code's column names. The paper
+(\path{paper/main.tex}) differs in one place: the forecast horizon is $H$ here and in the code
+(column \code{H}) but $h$ in the paper. Returns are $R_t$ in both. In this guide $h$ is a
+step index, $\Delta x$ the grid spacing, $\ell$ the number of Newey--West lags, $\eta$ an
+interpolation weight and $\kappa_{m,t}$ the risk-premium multiplier.
 
 \subsection{Data and preparation}
 
@@ -189,11 +311,20 @@ Function & Inputs & Output \\
 \midrule
 \endhead
 \code{load_options}\newline\path{data/loader.py} &
-  \code{data_dir}; \code{start}, \code{end} (dates); \code{family} (\code{"monthly"} or \code{"all"}) &
+  \code{data_dir}; \code{start}, \code{end} (dates); \code{family} (\code{"monthly"} or \code{"all"}; the function default is \code{"all"}, the config uses \code{"monthly"}) &
   Table, one row per option: \code{quote_date}, \code{expire_date}, \code{option_type}, \code{S}, \code{K}, \code{dte}, \code{bid}, \code{ask}, \code{mid}, \code{rel_spread}, \code{volume}, \code{iv_vendor}, \code{is_third_friday}, \code{is_call} \\
+\code{flag_am_monthlies}\newline\path{data/loader.py} &
+  Table of options with \code{quote_date}, \code{expire_date}, \code{dte} &
+  The same table with \code{is_third_friday} re-derived and \code{dte} corrected (Section~\ref{sec:data}) \\
 \code{load_underlying}\newline\path{data/loader.py} &
   \code{data_dir}; \code{extra_prices_csv} (optional longer price history) &
   Table indexed by date: \code{S}, \code{log_return} \\
+\code{download_fred}\newline\path{data/rates.py} &
+  \code{series} (FRED names); \code{out_dir} &
+  One CSV per series \\
+\code{make_synthetic_dataset}\newline\path{data/synthetic.py} &
+  \code{out_dir}; \code{rates_dir}; \code{start}; \code{end}; strike step &
+  Synthetic option files, underlying series and rate files \\
 \code{load_rate_curve}\newline\path{data/rates.py} &
   \code{rates_dir}; \code{series} (FRED name $\to$ maturity in years); \code{fallback_rate} &
   \code{RateCurve} object \\
@@ -285,7 +416,7 @@ Function & Inputs & Output \\
   Table date $\times$ horizon of variance forecasts \\
 \midrule
 \code{VolLSTM.forward}\newline\path{vol/lstm.py} &
-  Tensor of shape (batch, 60, 4): 60 days of $(r,|r|,r^2,RV^{(21)})$, standardised &
+  Tensor of shape (batch, 60, 4): 60 days of $(R,|R|,R^2,RV^{(21)})$, standardised &
   Tensor (batch, 6): $\ln\hat\sigma^2_{t,H}$ for the six horizons \\
 \code{lstm_walk_forward} &
   \code{returns}; \code{start}; \code{horizons}; \code{cfg} (\code{LSTMConfig}: \code{seq_len}=60, \code{hidden}=32, \code{layers}=1, \code{epochs}=60, \code{batch_size}=128, \code{lr}=$10^{-3}$, \code{weight_decay}=$10^{-5}$, \code{patience}=10, \code{val_frac}=0.15, \code{seeds}=(0..4), \code{refit}=\code{"Q"}); \code{device} &
@@ -313,7 +444,7 @@ Function & Inputs & Output \\
   Per date: variance at that horizon for \code{garch}, \code{lstm}, \code{har}, \code{iv_atm} \\
 \code{vrp_multipliers} &
   \code{levels}; \code{models}; \code{window}=252; \code{min_periods}=126 &
-  $k_{m,t}$ per date and model \\
+  $\kappa_{m,t}$ per date and model \\
 \code{add_adjusted_treatments} &
   \code{panel}; \code{k}; \code{smile} (model names); \code{vrp} (model names) &
   \code{panel} plus \code{sigma_<m>_smile}, \code{sigma_<m>_vrp}, \code{sigma_<m>_vrp_smile} \\
@@ -356,20 +487,20 @@ Function & Inputs & Output \\
   \code{model}; \code{p} &
   Residual $f_\theta$ per point \\
 \code{pde_loss} &
-  \code{model}; \code{p}; \code{v0}=0.05 &
+  \code{model}; \code{p}; \code{v0} (function default \code{None} = unweighted; the config passes 0.05) &
   $\Lc_{\text{PDE}}$ (one number) \\
 \code{terminal_loss} &
   \code{model}; \code{p} with $\tau=0$ &
   $\Lc_T$ \\
 \code{boundary_loss} &
-  \code{model}; \code{p} with $x\in\{x_{\min},x_{\max}\}$; \code{kind} (\code{"dirichlet"} or \code{"linear"}) &
+  \code{model}; \code{p} with $x\in\{x_{\min},x_{\max}\}$; \code{kind} (\code{"dirichlet"} or \code{"linear"}; function default \code{"linear"}, the config passes \code{"dirichlet"}) &
   $\Lc_B$ \\
 \code{data_loss} &
   \code{model}; \code{d} &
   $\Lc_D$ \\
 \midrule
 \code{sample_interior}\newline\path{pinn/sampling.py} &
-  \code{domain}; \code{n}; \code{seed}; \code{kink_fraction}=0.2; \code{center_fraction}=0.3; \code{center_x}=0.35; \code{dtype}; \code{device} &
+  \code{domain}; \code{n}; \code{seed}; \code{kink_fraction} (function default 0.25; the config passes 0.2); \code{center_fraction} (function default 0; the trainer passes 0.3, which is not a config key); \code{center_x}=0.35; \code{dtype}; \code{device} &
   Dictionary \code{p} of $n$ interior points \\
 \code{sample_terminal} &
   \code{domain}; \code{n}; \code{seed} &
@@ -394,6 +525,12 @@ Function & Inputs & Output \\
 \code{train_pinn}\newline\path{pipeline/pricing.py} &
   \code{cfg} &
   \code{pinn_mode_p.pt}, \code{pinn_mode_p.json} \\
+\code{load_pinn} &
+  \code{cfg} &
+  The saved Mode P model and its validation dictionary \\
+\code{test_sample} &
+  \code{cfg}; \code{panel}; \code{treatments} &
+  Test-period rows with a finite $\sigma$ for every listed input \\
 \code{price_test} &
   \code{cfg} (uses \code{treatments}, \code{pinn.mode_h}, \code{benchmarks}, \code{price}); \code{panel} (\code{panel_vol.pkl}); \code{model} &
   \code{predictions.pkl}: the test rows plus \code{V_bs_<m>}, \code{V_pinn_p_<m>}, \code{V_cn_<m>}, \code{V_pinn_h0.1_<m>} (and \code{_s<seed>}), \code{V_ffnn_<m>} \\
@@ -427,6 +564,9 @@ Function & Inputs & Output \\
 \code{holm} &
   \code{p_values} &
   Adjusted p-values \\
+\code{block_bootstrap_indices} &
+  \code{n} (days); \code{reps}; \code{block}; \code{seed} &
+  Resampled day indices, shape (reps, n) \\
 \code{model_confidence_set} &
   \code{losses} (table day $\times$ input); \code{alpha}=0.10; \code{block}=10; \code{reps}=2000 &
   Per input: \code{mean_loss}, \code{mcs_pvalue}, \code{in_mcs}, \code{elimination_order} \\
@@ -441,14 +581,53 @@ Function & Inputs & Output \\
 \end{longtable}}
 
 % ---------------------------------------------------------------------------
-\section{Data preparation}
+\section{Data preparation}\label{sec:data}
+
+\subsection{The data and where they live}
+The option data are OptionsDX end-of-day SPX chains, January 2012 to December 2023. They are
+\textbf{licensed}: they never go into the repository (\path{.gitignore} excludes them) and must
+not be shared. The folders sit next to \path{code/}:
+
+{\small
+\begin{tabularx}{\textwidth}{@{}L{62mm}Y@{}}
+\toprule
+Folder or file & Contents \\
+\midrule
+\path{../dataset/} & Raw vendor files, 144 monthly files, 15.07 million rows. \\
+\path{../data-clean/options/}\newline\code{spx_clean_YYYYMM.csv.gz} & Cleaned files, one row per option and quote date (144 files). \\
+\path{../data-clean/spx_underlying_daily.csv} & Date, SPX close \code{S}, \code{log_return}. \\
+\path{../data-clean/cleaning_log.csv} & Rows removed by each cleaning filter. \\
+\path{data-external/fred/} & Treasury yields DGS1MO, DGS3MO, DGS6MO, DGS1 (public). \\
+\bottomrule
+\end{tabularx}}
+
+To rebuild the cleaned files, run \code{python3 code/scripts/clean_spx.py} from the folder that
+holds \path{dataset/} (standard library only). Sample sizes for orientation: 30.15 million raw
+options, 14.71 million after cleaning, 4{,}474{,}256 monthly options, 3{,}284{,}324 in the study
+panel, 1{,}993{,}333 in the test period (992 days).
 
 \subsection{Cleaning and loading}
 \path{scripts/clean_spx.py} turns the raw vendor files into one row per option and drops
 market-closed days, missing quotes, DTE outside 7--365, $K/S$ outside 0.8--1.2, zero bids,
 crossed quotes, mids below 0.375 and invalid vendor IV. \path{data/loader.py} reads the result.
-Its \code{flag_am_monthlies} re-derives which expiries are the AM-settled standard monthly,
-because the vendor dates that contract by the Thursday before the third Friday until August 2016.
+
+\subsection{Which expiries are the standard monthly}
+The study uses the AM-settled monthly contract, which settles at the open of the third Friday.
+The vendor dates that contract by its last trading day, the \emph{Thursday} before the third
+Friday, for every expiry from January 2012 to August 2016 except December 2015. A plain
+``third Friday'' filter therefore loses 16\% of the panel. \code{flag_am_monthlies} applies
+this rule to each quote date:
+\begin{itemize}\setlength{\itemsep}{1pt}
+\item an expiry dated on the third Friday is a monthly;
+\item an expiry dated on the Thursday before it is a monthly if that Friday is Good Friday, or
+      if no expiry dated on that Friday is quoted on the same day;
+\item for the vendor-dated Thursday rows, one day is added to \code{dte}.
+\end{itemize}
+\textbf{Do not filter on the \code{is_third_friday} column of the cleaned files}; always go
+through \code{load_options}. Two leftovers are known, neither in the test period: 956
+Thursday-dated options quoted on 21 September 2018 and 4--16 April 2019 pass the rule because
+the Friday expiry is missing from the vendor file on those days, and the April 2014 expiry is
+absent from the panel.
 
 \subsection{Time to maturity, rate, forward and dividend yield}
 \path{pipeline/prepare.py} measures maturity to the 09:30 settlement of the monthly contract,
@@ -547,14 +726,14 @@ on an expanding window. Each model ends as one annualised volatility per option,
 \path{vol/realized.py}. Trailing volatility over $n$ days (baselines \code{hv21}, \code{hv63})
 and the forward realised variance used as the forecasting target:
 \[
-RV^{(n)}_t=\sqrt{\frac{252}{n}\sum_{j=0}^{n-1}r_{t-j}^2},\qquad
-RV^2_{t,H}=\frac{252}{H}\sum_{h=1}^{H}r_{t+h}^2 .
+RV^{(n)}_t=\sqrt{\frac{252}{n}\sum_{j=0}^{n-1}R_{t-j}^2},\qquad
+RV^2_{t,H}=\frac{252}{H}\sum_{h=1}^{H}R_{t+h}^2 .
 \]
 
 \subsection{GARCH(1,1) and GJR-GARCH(1,1)}
 \path{vol/garch.py}. One recursion covers both models ($\gamma=0$ for plain GARCH):
 \[
-r_t=\mu+\epsilon_t,\quad \epsilon_t=\sigma_tz_t,\quad
+R_t=\mu+\epsilon_t,\quad \epsilon_t=\sigma_t\xi_t,\quad
 \sigma_t^2=\omega+\big(\alpha+\gamma\,\1[\epsilon_{t-1}<0]\big)\epsilon_{t-1}^2+\beta\sigma_{t-1}^2 .
 \]
 \code{fit_garch} minimises the Gaussian negative log-likelihood
@@ -581,7 +760,7 @@ is plain GARCH(1,1).
 forward realised variance on daily, weekly and monthly averages of squared returns:
 \[
 RV^2_{t,H}=\beta_0+\beta_d\,RV^{(1)2}_t+\beta_w\,RV^{(5)2}_t+\beta_m\,RV^{(22)2}_t+\varepsilon_{t,H},
-\qquad RV^{(n)2}_t=\frac{252}{n}\sum_{j<n}r_{t-j}^2 .
+\qquad RV^{(n)2}_t=\frac{252}{n}\sum_{j<n}R_{t-j}^2 .
 \]
 Refitted monthly using only pairs whose target window ended before the refit date. Forecasts
 are floored at 5\% of the mean training target so a variance can never be negative.
@@ -589,17 +768,18 @@ are floored at 5\% of the mean training target so a variance can never be negati
 \subsection{LSTM}
 \path{vol/lstm.py}. Input at day $t$ is the last $L=60$ daily feature vectors
 \[
-f_s=\big(r_s,\ |r_s|,\ r_s^2,\ RV^{(21)}_s\big),\qquad s=t-L+1,\dots,t,
+X_s=\big(R_s,\ |R_s|,\ R_s^2,\ RV^{(21)}_s\big),\qquad s=t-L+1,\dots,t,
 \]
 standardised with the mean and standard deviation of the training window only. The model
 (\code{VolLSTM}) is one PyTorch \code{nn.LSTM} layer with 32 hidden units, i.e.\ the standard cell
 \begin{align*}
-i_s&=\varsigma(W_i f_s+U_i h_{s-1}+b_i), & f^{g}_s&=\varsigma(W_f f_s+U_f h_{s-1}+b_f),\\
-o_s&=\varsigma(W_o f_s+U_o h_{s-1}+b_o), & \tilde c_s&=\tanh(W_c f_s+U_c h_{s-1}+b_c),\\
-c_s&=f^{g}_s\odot c_{s-1}+i_s\odot\tilde c_s, & h_s&=o_s\odot\tanh(c_s),
+i_s&=\varsigma(W_i X_s+U_i m_{s-1}+b_i), & g_s&=\varsigma(W_g X_s+U_g m_{s-1}+b_g),\\
+o_s&=\varsigma(W_o X_s+U_o m_{s-1}+b_o), & \tilde c_s&=\tanh(W_c X_s+U_c m_{s-1}+b_c),\\
+c_s&=g_s\odot c_{s-1}+i_s\odot\tilde c_s, & m_s&=o_s\odot\tanh(c_s),
 \end{align*}
-($\varsigma$ is the logistic sigmoid), followed by a linear head on the last hidden state that outputs one \emph{log variance} per
-horizon, $\hat\ell_{t,H}=\ln\hat\sigma^2_{t,H}=w_H^\top h_t+b_H$. The loss is QLIKE on variance,
+($\varsigma$ is the logistic sigmoid, $g_s$ the forget gate and $m_s$ the hidden state),
+followed by a linear head on the last hidden state that outputs one \emph{log variance} per
+horizon, $\hat\ell_{t,H}=\ln\hat\sigma^2_{t,H}=w_H^\top m_t+b_H$. The loss is QLIKE on variance,
 masked to the set $\Omega$ of pairs whose target window is fully observed before the refit date:
 \[
 \Lc_{\text{QLIKE}}=\frac{1}{|\Omega|}\sum_{(t,H)\in\Omega}\Big[RV^2_{t,H}\,e^{-\hat\ell_{t,H}}+\hat\ell_{t,H}\Big].
@@ -614,8 +794,8 @@ HAR and the LSTM forecast on a grid of horizons. \code{interp_total_variance} in
 \path{vol/horizon.py} interpolates linearly in total variance $w(H)=\sigma^2(H)\,H$ between the
 two neighbouring grid points $H_j\le H\le H_{j+1}$,
 \[
-\hat\sigma^2(H)=\frac{(1-\lambda)\,w(H_j)+\lambda\,w(H_{j+1})}{H},\qquad
-\lambda=\frac{H-H_j}{H_{j+1}-H_j},
+\hat\sigma^2(H)=\frac{(1-\eta)\,w(H_j)+\eta\,w(H_{j+1})}{H},\qquad
+\eta=\frac{H-H_j}{H_{j+1}-H_j},
 \]
 with flat volatility outside the grid. GARCH needs no interpolation because \eqref{eq:garchH}
 is exact for any $H$.
@@ -638,18 +818,18 @@ Two same-day versions are kept only as reference bounds: \code{iv_atm_same_day} 
 \code{iv_contract_same_day} (the contract's own \code{iv_mkt}).
 
 \subsection{Smile and risk-premium adjustments}
-\path{vol/adjusted.py} (run \code{configs/A1A2.yaml}). A time-series forecast $\hat\sigma_{m,i}$
+\path{vol/adjusted.py} (run \code{configs/A1A2.yaml}; not yet committed). A time-series forecast $\hat\sigma_{m,i}$
 has neither a smile nor the volatility risk premium that implied volatility carries. Two
 multipliers, both using information before the quote date only, supply them:
 \[
 s_i=\frac{IV^{t^-}_{\text{surface}}(k_i,\tau_i)}{IV^{t^-}_{\text{ATM}}(\tau_i)},\qquad
-k_{m,t}=\sqrt{\frac{\sum_{d\in\mathcal W_t}\bar v^{IV}_d}{\sum_{d\in\mathcal W_t}\bar v^{m}_d}},
+\kappa_{m,t}=\sqrt{\frac{\sum_{d\in\mathcal W_t}\bar v^{IV}_d}{\sum_{d\in\mathcal W_t}\bar v^{m}_d}},
 \]
 where $\bar v^{IV}_d$ and $\bar v^{m}_d$ are the ATM implied variance and model $m$'s variance
 forecast at a 21-day horizon on day $d$, and $\mathcal W_t$ is the 252 trading days strictly
 before $t$. The resulting columns are
-$\sigma^{\text{smile}}=\hat\sigma s_i$, $\sigma^{\text{vrp}}=k_{m,t}\hat\sigma$ and
-$\sigma^{\text{vrp\_smile}}=k_{m,t}\hat\sigma s_i$.
+$\sigma^{\text{smile}}=\hat\sigma s_i$, $\sigma^{\text{vrp}}=\kappa_{m,t}\hat\sigma$ and
+$\sigma^{\text{vrp\_smile}}=\kappa_{m,t}\hat\sigma s_i$.
 
 \subsection{Summary of the inputs}
 \begin{tabularx}{\textwidth}{@{}L{48mm}L{50mm}Y@{}}
@@ -666,6 +846,10 @@ Column & Input & Information used \\
 \code{sigma_iv_contract_}\newline\code{same_day} & reference bound & the target price itself \\
 \bottomrule
 \end{tabularx}
+
+\code{sigma_gjr} exists only when \code{gjr} is added to \code{treatments}. \code{sigma_hv63} is
+always computed and stored in the panel but is not priced unless \code{hv63} is added to
+\code{treatments}.
 
 % ---------------------------------------------------------------------------
 \section{The PINN}
@@ -743,8 +927,8 @@ every 250 steps, then up to 1{,}500 L-BFGS iterations (strong-Wolfe line search)
 random points and stores the errors in \code{pinn_mode_p.json}. Learning-rate annealing of the
 weights (Wang, Teng and Perdikaris, 2021),
 \[
-\hat\lambda_i=\frac{\max_\theta|\nabla_\theta\Lc_{\text{PDE}}|}{\overline{|\nabla_\theta\Lc_i|}},\qquad
-\lambda_i\leftarrow\alpha\lambda_i+(1-\alpha)\hat\lambda_i,
+\hat w_i=\frac{\max_\theta|\nabla_\theta\Lc_{\text{PDE}}|}{\overline{|\nabla_\theta\Lc_i|}},\qquad
+w_i\leftarrow\alpha w_i+(1-\alpha)\hat w_i\quad(i\in\{T,B\}),
 \]
 is implemented (\code{weighting: lra}) but switched off; fixed weights are the default.
 
@@ -754,10 +938,15 @@ $5\times10^{-4}$) on
 \[
 \Lc_H=w_f\Lc_{\text{PDE}}+w_T\Lc_T+w_B\Lc_B+\lambda\,w_f\,\Lc_D,\qquad \lambda=\frac{w_D}{w_f}=0.1,
 \]
-with 4{,}096 collocation points resampled every 250 steps and $(w_f,w_T,w_B)$ frozen at their
-Mode P values. The same file holds the control \code{FFNNPricer}: an MLP on
-$(x,\tau,r,q,\sigma,\pm1_{\text{call}})$ with output $0.1\cdot\operatorname{softplus}(\cdot)$,
-trained on $\Lc_D$ alone with no PDE term.
+with 4{,}096 collocation, 1{,}024 terminal and 512 boundary points resampled every 250 steps and
+$(w_f,w_T,w_B)$ frozen at their Mode P values. The list \code{pinn.mode_h.lambdas} holds the
+values of $\lambda$ to run; only 0.1 has been run. The same file holds the control
+\code{FFNNPricer}: an MLP on $(x,\tau,r,q,\sigma,\pm1_{\text{call}})$ with output
+$0.1\cdot\operatorname{softplus}(\cdot)$, trained on $\Lc_D$ alone with no PDE term. It is
+refitted for each test quarter on up to 50{,}000 quotes from the preceding 12 months
+(3{,}000 Adam steps, learning rate $10^{-3}$ with cosine decay, batches of 4{,}096). Note that
+it sees more quotes and more steps than Mode H (20{,}000 quotes, 1{,}500 steps), so the two are
+not a like-for-like comparison.
 
 % ---------------------------------------------------------------------------
 \section{How a volatility input interacts with the PINN}\label{sec:interaction}
@@ -804,7 +993,7 @@ Engine & Price column & Role of $\sigma^{(m)}$ \\
 \midrule
 \code{bs} & \code{V_bs_<m>} & argument of the closed form \\
 \code{pinn_p} & \code{V_pinn_p_<m>} & network input at pricing time only \\
-\code{cn} & \code{V_cn_<m>} & PDE coefficient (2{,}000-option subsample) \\
+\code{cn} & \code{V_cn_<m>} & PDE coefficient (random 2{,}000-option subsample, seeded, the same options for every input) \\
 \code{pinn_h<lambda>} & \code{V_pinn_h0.1_<m>} & network input in fine-tuning data and at pricing time \\
 \code{ffnn} & \code{V_ffnn_<m>} & network input, no PDE \\
 \bottomrule
@@ -818,11 +1007,11 @@ finite $\sigma$, so all treatments are compared on the same contracts.
 
 \path{pricing/crank_nicolson.py}, \code{cn_call_u}. It solves \eqref{eq:pde} with the boundary
 values \eqref{eq:bc} on a uniform grid $x_i\in[-X,X]$ with
-$X=\max(6\sigma\sqrt\tau,\ 0.5,\ |x|+0.1)$, 400 space steps of size $h$ and 200 time steps
+$X=\max(6\sigma\sqrt\tau,\ 0.5,\ |x|+0.1)$, 400 space steps of size $\Delta x$ and 200 time steps
 $\Delta\tau$. Central differences give the spatial operator
 \[
 (Lu)_i=(a-b)\,u_{i-1}-(2a+r)\,u_i+(a+b)\,u_{i+1},\qquad
-a=\frac{\sigma^2}{2h^2},\quad b=\frac{r-q-\tfrac12\sigma^2}{2h},
+a=\frac{\sigma^2}{2\Delta x^2},\quad b=\frac{r-q-\tfrac12\sigma^2}{2\Delta x},
 \]
 and each time step solves the tridiagonal system
 \[
@@ -861,7 +1050,7 @@ Two references are used, giving two tables:
 \end{itemize}
 \path{evaluation/stratify.py} repeats the market metrics by maturity (7--30, 30--60, 60--120,
 120--180 days), by $K/F$ bucket, by call/put, and by regime (COVID crash, 2022 bear market,
-calm days with 30-day ATM IV below 0.15).
+calm days with 30-day ATM IV below 0.15, and \code{other} for the remaining days).
 
 \subsection{Volatility-forecast metrics}
 \code{vol_forecast_metrics}, written to \code{vol_forecast_metrics.csv} per model, horizon and split:
@@ -878,14 +1067,31 @@ by default),
 \[
 d_t=\frac{1}{N_t}\sum_{i\in t}\big[L(e_{A,i})-L(e_{B,i})\big],\qquad
 DM=\frac{\bar d}{\sqrt{\widehat{LRV}/T}},\qquad
-\widehat{LRV}=\hat\gamma_0+2\sum_{k=1}^{h}\Big(1-\frac{k}{h+1}\Big)\hat\gamma_k,
+\widehat{LRV}=\hat\gamma_0+2\sum_{j=1}^{\ell}\Big(1-\frac{j}{\ell+1}\Big)\hat\gamma_j,
 \]
-with $h=\lfloor4(T/100)^{2/9}\rfloor$ Newey--West lags. The statistic is multiplied by the
-Harvey--Leybourne--Newbold factor $\sqrt{\big(T+1-2(h+1)+(h+1)h/T\big)/T}$ and compared with
+with $\ell=\lfloor4(T/100)^{2/9}\rfloor$ Newey--West lags (6 for the 992 test days). The statistic is multiplied by the
+Harvey--Leybourne--Newbold factor $\sqrt{\big(T+1-2(\ell+1)+(\ell+1)\ell/T\big)/T}$ and compared with
 Student $t_{T-1}$; a negative value means $A$ has the lower loss. P-values are Holm-adjusted
 within each engine. \code{model_confidence_set} implements the Hansen--Lunde--Nason procedure
 ($T_{\max}$ statistic, moving-block bootstrap with block 10 and 2{,}000 replications,
 $\alpha=0.10$). Inputs listed as reference bounds are excluded from all tests and rankings.
+The same pairwise tests are repeated within each regime and each maturity bucket for the
+engines in \code{evaluation.dm_strata_engines} (\code{bs} and \code{pinn_p}), Holm-adjusted
+within the bucket, and written to \code{dm_tests_stratified.csv}.
+
+\subsection{Confidence intervals and figures}
+The 95\% confidence intervals in the paper are \textbf{not} produced by \code{evaluate}. They
+come from \path{reports/paper_figures.py}, which reads \code{predictions.pkl} of a finished run:
+{\small
+\begin{verbatim}
+python reports/paper_figures.py --run runs/main --data-dir ../data-clean
+\end{verbatim}}
+It resamples trading days with a moving-block bootstrap (block 10, 2{,}000 replications;
+\code{--block}, \code{--reps}) on per-day sums of squared errors, and writes ten figures (PDF,
+PNG and the plotted numbers as CSV), \code{table_main_results.csv} and \code{.tex}, and
+\code{CAPTIONS.md} into \path{reports/paper_figures/}. It needs about 5 minutes and loads the
+1.3 GB predictions file. The other two scripts in \path{reports/} build the progress report
+and the improvement proposal PDFs.
 
 % ---------------------------------------------------------------------------
 \section{Configuration and outputs}\label{sec:outputs}
@@ -901,7 +1107,7 @@ Config & Purpose \\
 \code{configs/synthetic.yaml} & End-to-end smoke test on synthetic data with small sizes. \\
 \code{configs/phase1.yaml} & Re-evaluates the \code{runs/main} predictions; nothing is re-priced. \\
 \code{configs/E3_check.yaml} & Re-prices GARCH only on the \code{runs/main} sample as a check. \\
-\code{configs/A1A2.yaml} & Smile- and risk-premium-adjusted inputs, priced by \code{bs}, \code{pinn_p}, \code{cn}. \\
+\code{configs/A1A2.yaml} & Smile- and risk-premium-adjusted inputs, priced by \code{bs}, \code{pinn_p}, \code{cn}. Not yet committed. \\
 \bottomrule
 \end{tabularx}
 
@@ -920,12 +1126,53 @@ Output in the run folder & Contents \\
 \code{metrics_market.csv}, \newline\code{metrics_vs_bs.csv} & Error against the mid; solver error against Black--Scholes. \\
 \code{metrics_stratified.csv}, \newline\code{metrics_mode_h_seeds.csv} & Bucketed metrics; Mode H per seed. \\
 \code{dm_tests.csv}, \code{mcs.csv}, \newline\code{dm_tests_stratified.csv} & Statistical tests. \\
+\code{vol_forecast_metrics.csv} & Forecast accuracy per model, horizon and period. \\
 \code{report.md} & Headline tables. \\
+\code{config_used.yaml} & The exact settings of the run, defaults included. \\
+\code{run_info.json} & For each command: git commit, package versions, CUDA and GPU. \\
+\code{price_blocks/} & Finished pricing blocks, reused when a run is restarted. \\
+\code{implied_forwards.csv.gz} & Forward and dividend yield per quote date and expiry. \\
 \bottomrule
 \end{tabularx}
 
+File sizes on the real data: \code{predictions.pkl} 1.3 GB, \code{panel.pkl} and
+\code{panel_vol.pkl} about 0.5 GB each. The \path{runs/} folder is not in the repository.
+
+\subsection{Reproducibility}
+\begin{itemize}\setlength{\itemsep}{1pt}
+\item \code{seed} (0) in the config drives the Mode P training, the Crank--Nicolson subsample and
+      the sampling of quotes for Mode H and the FFNN.
+\item The LSTM is trained with five seeds per refit and the variance forecasts are averaged.
+      Mode H is trained with five seeds per quarter and input and the prices are averaged.
+\item \code{config_used.yaml} and \code{run_info.json} record what produced a run;
+      \path{requirements-lock.txt} pins the package versions.
+\item Partial re-pricing (Section~\ref{sec:partial}) reproduced \path{runs/main} bit for bit.
+\end{itemize}
+
+\subsection{What a healthy run looks like}
+From the reported run (\path{runs/main}, 4 October 2026); use these as a sanity check.
+\begin{itemize}\setlength{\itemsep}{1pt}
+\item \code{train-pinn} ends with a validation line near
+      ``MAE(u) 1.06e-04 \dots\ MAE 0.426 pts at K=4000''. Check \code{pinn_mode_p.json} before
+      reading any \code{pinn_p} result; short training runs are far less accurate.
+\item PINN against analytical Black--Scholes on the test options: RMSE 0.31--0.37 index points
+      for every input (\code{metrics_vs_bs.csv}). Crank--Nicolson: 0.006--0.008.
+\item RMSE against the market mid, physics-only PINN: IV surface 7.29, IV ATM 23.37, GARCH 33.44,
+      HAR 34.42, LSTM 36.21, HV 21d 42.60 (\code{metrics_market.csv}).
+\item At most 0.9\% of options have an input clipped to the PINN domain
+      (\code{treatment_inputs.csv}).
+\end{itemize}
+Known limitations: for nearly worthless options the PINN can return a slightly negative price,
+so its price cannot be inverted to an implied volatility for 1--13\% of options; the
+realised-variance target uses close-to-close returns; AM- and PM-settled series are separated by
+a date rule only. The paper (\path{paper/main.pdf}) discusses the results, and
+\path{paper/references.bib} lists the works cited by name in this guide.
+
 % ---------------------------------------------------------------------------
 \section{Tests}\label{sec:tests}
+
+Run \code{pytest} from \path{code/} (about one minute). The working tree has 29 tests in six
+files; a fresh clone has 27, because the two adjustment tests are not yet committed.
 
 \begin{tabularx}{\textwidth}{@{}L{52mm}Y@{}}
 \toprule
