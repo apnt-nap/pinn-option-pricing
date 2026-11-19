@@ -1,5 +1,6 @@
 import numpy as np
 import pandas as pd
+import pytest
 
 from pinnvol.evaluation import diebold_mariano, pricing_metrics, vol_forecast_metrics
 
@@ -57,3 +58,14 @@ def test_mcs_keeps_the_best_model_and_drops_clearly_worse_ones():
     assert res.loc["best", "in_mcs"] and res.loc["twin", "in_mcs"]
     assert not res.loc["worse", "in_mcs"] and not res.loc["worst", "in_mcs"]
     assert res.loc["worst", "elimination_order"] == 1
+
+
+
+def test_vega_weighted_rmse_is_not_dominated_by_near_zero_vega():
+    from pinnvol.evaluation.metrics import vega_weighted_rmse
+
+    ref, vega = np.full(100, 50.0), np.full(100, 400.0)
+    pred = ref + 4.0  # 1 volatility point on every option
+    assert vega_weighted_rmse(pred, ref, vega) == pytest.approx(1.0)
+    pred2, ref2, vega2 = np.append(pred, 0.05), np.append(ref, 0.0), np.append(vega, 1e-6)  # one deep wing quote
+    assert vega_weighted_rmse(pred2, ref2, vega2) == pytest.approx(1.0, rel=1e-6)

@@ -27,6 +27,7 @@ from ..config import Config
 from ..data.loader import load_underlying
 from ..evaluation.metrics import vol_forecast_metrics
 from ..pinn.trainer import resolve_device
+from ..vol.adjusted import add_adjusted_treatments, daily_variance_levels, vrp_multipliers
 from ..vol.garch import garch_horizon_var, garch_walk_forward
 from ..vol.har import har_walk_forward
 from ..vol.horizon import interp_total_variance
@@ -116,6 +117,7 @@ def build_volatility(cfg: Config, panel: pd.DataFrame | None = None) -> pd.DataF
     atm30 = {d: atm_vol_at(ts_by.get(d), np.array([30 / 365]))[0] for d in sub["quote_date"].unique()}
     sub["atm30_same_day"] = sub["quote_date"].map(atm30)
 
+    sub = _adjust(cfg, sub, garch, lstm_var, har, ts, vdir)
     sub.to_pickle(out / "panel_vol.pkl")
     cols = [c for c in sub.columns if c.startswith("sigma_")]
     print("[vol] coverage (share of options with a forecast):")
@@ -155,3 +157,52 @@ def evaluate_vol_forecasts(cfg: Config, ret: pd.Series, garch: pd.DataFrame, har
             for name, f in models.items():
                 rows.append({"model": name, "horizon": H, "split": split, **vol_forecast_metrics(f[m], rv2[m])})
     return pd.DataFrame(rows)
+
+
+def _adjust(cfg: Config, panel: pd.DataFrame, garch: pd.DataFrame | None, lstm_var: pd.DataFrame | None,
+            har: pd.DataFrame | None, ts: pd.DataFrame, vdir) -> pd.DataFrame:  # type: ignore[no-untyped-def]
+    """Add the smile- and risk-premium-adjusted inputs configured in ``volatility.adjusted``."""
+    a = cfg.volatility.get("adjusted", {})
+    smile, vrp = list(a.get("smile", [])), list(a.get("vrp", []))
+    if not smile and not vrp:
+        return panel
+    levels = daily_variance_levels(garch, lstm_var, har, ts, int(a.get("horizon", 21)))
+    k = vrp_multipliers(levels, vrp, int(a.get("window", 252)), int(a.get("min_periods", 126))) if vrp else None
+    levels.to_csv(vdir / "variance_levels.csv")
+    if k is not None:
+        k.to_csv(vdir / "vrp_multipliers.csv")
+        test = k[k.index > pd.Timestamp(cfg.period.valid_end)]
+        print("[vol] risk-premium multipliers k (test period mean / min / max):")
+        print(test.agg(["mean", "min", "max"]).round(3).to_string())
+    return add_adjusted_treatments(panel, k, smile, vrp)
+
+
+def adjust_volatility(cfg: Config) -> pd.DataFrame:
+    """``adjust`` stage: add adjusted inputs to an existing ``panel_vol.pkl`` without refitting.
+
+    Reads the panel and the saved forecasts (``vol/``) from this run or, if absent, from
+    ``price.base_run``, so the time-series forecasts stay exactly those of the base run.
+    """
+    out = cfg.output_dir
+    vdir_in = cfg.find("vol")
+    vdir = out / "vol"
+    vdir.mkdir(exist_ok=True)
+    panel = pd.read_pickle(cfg.find("panel_vol.pkl"))
+
+    def load(name: str) -> pd.DataFrame | None:
+        f = vdir_in / name
+        return pd.read_pickle(f) if f.exists() else None
+
+    garch, lstm_var, har = load("garch_state.pkl"), load("lstm_var.pkl"), load("har_var.pkl")
+    ts = load("iv_atm_term_structure.pkl")
+    if ts is None:
+        raise FileNotFoundError(f"no iv_atm_term_structure.pkl in {vdir_in}")
+    panel = _adjust(cfg, panel, garch, lstm_var, har, ts, vdir)
+    panel.to_pickle(out / "panel_vol.pkl")
+    new = [c for c in panel.columns if c.endswith(("_smile", "_vrp"))]
+    test = panel[panel["quote_date"] > pd.Timestamp(cfg.period.valid_end)]
+    print("[adjust] coverage in the test period:")
+    print(test[new].notna().mean().round(4).to_string())
+    print("[adjust] mean input volatility in the test period:")
+    print(test[[c for c in panel.columns if c.startswith("sigma_")]].mean().round(4).to_string())
+    return panel

@@ -6,6 +6,7 @@ Commands (run in this order, or ``all``):
 * ``fetch-rates``  download FRED Treasury yields into ``paths.rates_dir``
 * ``prepare``      build the filtered option panel with r, q, F and market IV
 * ``vol``          walk-forward GARCH / HAR / LSTM forecasts and lagged IV; attach to options
+* ``adjust``       add smile- / risk-premium-adjusted inputs to an existing panel (no refitting)
 * ``train-pinn``   train the physics-only (Mode P) PINN and validate it against Black-Scholes
 * ``price``        price the test sample with every engine and volatility input
 * ``evaluate``     write the metric tables, Diebold-Mariano tests and report.md
@@ -92,7 +93,7 @@ def _record_run_info(out_dir, command: str) -> None:  # type: ignore[no-untyped-
 
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(prog="pinnvol", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("command", choices=["synth", "fetch-rates", "prepare", "vol", "train-pinn", "price", "evaluate", "all"])
+    ap.add_argument("command", choices=["synth", "fetch-rates", "prepare", "vol", "adjust", "train-pinn", "price", "evaluate", "all"])
     ap.add_argument("-c", "--config", default=None, help="YAML config (merged over the defaults)")
     ap.add_argument("--threads", type=int, default=None, help="torch CPU threads")
     ap.add_argument("--no-timestamps", action="store_true", help="plain log lines")
@@ -115,11 +116,11 @@ def main(argv: list[str] | None = None) -> None:
         from .data.rates import download_fred
         download_fred(list(cfg.rates.series), cfg.paths.rates_dir)
     else:
-        from .pipeline import build_volatility, evaluate, prepare_panel, price_test, train_pinn
+        from .pipeline import adjust_volatility, build_volatility, evaluate, prepare_panel, price_test, train_pinn
         steps = ["prepare", "vol", "train-pinn", "price", "evaluate"] if a.command == "all" else [a.command]
         for s in steps:
             print(f"==> {s}")
-            {"prepare": prepare_panel, "vol": build_volatility, "train-pinn": train_pinn,
+            {"prepare": prepare_panel, "vol": build_volatility, "adjust": adjust_volatility, "train-pinn": train_pinn,
              "price": price_test, "evaluate": evaluate}[s](cfg)
     print(f"done in {time.time() - t0:.0f}s; outputs in {cfg.output_dir}")
 

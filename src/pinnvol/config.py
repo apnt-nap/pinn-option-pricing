@@ -77,6 +77,9 @@ DEFAULTS: dict[str, Any] = {
             "min_obs": 750,
         },
         "iv": {"atm_band": 0.10, "smile_band": 0.25, "min_smile_points": 5},
+        # Adjusted inputs (vol/adjusted.py): sigma_<m>_smile for m in `smile`; sigma_<m>_vrp and
+        # sigma_<m>_vrp_smile for m in `vrp`. Empty lists = off. Add the names to `treatments` to price them.
+        "adjusted": {"smile": [], "vrp": [], "window": 252, "min_periods": 126, "horizon": 21},
     },
     # Volatility inputs supplied to the pricing engines. Treatments A, B, C1, C2,
     # the naive baselines, and the two same-day reference bounds.
@@ -196,6 +199,19 @@ class Config:
         p = Path(self.raw["paths"]["output_dir"])
         p.mkdir(parents=True, exist_ok=True)
         return p
+
+    @property
+    def base_run(self) -> Path | None:
+        """``price.base_run``: a finished run whose outputs this run may reuse."""
+        b = self.raw.get("price", {}).get("base_run")
+        return Path(b) if b else None
+
+    def find(self, name: str) -> Path:
+        """``<output_dir>/<name>``, falling back to the base run's copy when this run has none."""
+        own = self.output_dir / name
+        if own.exists() or self.base_run is None:
+            return own
+        return self.base_run / name
 
     def dump(self, path: Path) -> None:
         path.write_text(yaml.safe_dump(self.raw, sort_keys=False))

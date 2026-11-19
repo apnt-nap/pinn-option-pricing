@@ -16,6 +16,7 @@ is reported.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -43,24 +44,10 @@ ENGINES = ("bs", "pinn_p", "cn", "pinn_h", "ffnn")
 KEY = ["quote_date", "expire_date", "is_call", "K"]
 
 
-def _base_dir(cfg: Config) -> Path | None:
-    b = cfg.raw.get("price", {}).get("base_run")
-    return Path(b) if b else None
-
-
-def _find(cfg: Config, name: str) -> Path:
-    """``<output_dir>/<name>``, falling back to the base run's copy (partial re-pricing)."""
-    own = cfg.output_dir / name
-    base = _base_dir(cfg)
-    if own.exists() or base is None:
-        return own
-    return base / name
-
-
 def load_pinn(cfg: Config) -> tuple[BlackScholesPINN, dict]:
     device = resolve_device(cfg.device)
-    ckpt = torch.load(_find(cfg, "pinn_mode_p.pt"), map_location=device, weights_only=False)
-    info = json.loads(_find(cfg, "pinn_mode_p.json").read_text())
+    ckpt = torch.load(cfg.find("pinn_mode_p.pt"), map_location=device, weights_only=False)
+    info = json.loads(cfg.find("pinn_mode_p.json").read_text())
     return BlackScholesPINN.from_checkpoint(ckpt, device), info
 
 
@@ -119,9 +106,9 @@ def price_test(cfg: Config, panel: pd.DataFrame | None = None, model: BlackSchol
     if unknown:
         raise ValueError(f"Unknown engines in price.only_engines: {sorted(unknown)}")
     treatments = list(pc.get("only_treatments") or cfg.treatments)
-    base_dir = _base_dir(cfg)
+    base_dir = cfg.base_run
     if panel is None:
-        panel = pd.read_pickle(_find(cfg, "panel_vol.pkl"))
+        panel = pd.read_pickle(cfg.find("panel_vol.pkl"))
     if model is None:
         model, _ = load_pinn(cfg)
     device = resolve_device(cfg.device)
@@ -193,6 +180,14 @@ def _checkpoint(path: Path, signature: dict, compute) -> dict[str, np.ndarray]: 
     return cols
 
 
+_CONTRACT = ["S", "K", "tau", "r", "q", "is_call"]
+
+
+def _fingerprint(df: pd.DataFrame, cols: list[str]) -> str:
+    """Hash of the values in ``cols``, so a checkpoint is not reused after its inputs change."""
+    return hashlib.sha1(pd.util.hash_pandas_object(df[cols], index=False).to_numpy().tobytes()).hexdigest()
+
+
 def _resume(cfg: Config) -> bool:
     return bool(cfg.raw.get("price", {}).get("resume", True))
 
@@ -213,7 +208,7 @@ def _crank_nicolson(cfg: Config, test: pd.DataFrame, model: BlackScholesPINN, tr
         return cols
 
     sig = {"n_test": len(test), "seed": cfg.seed, "n_sample": int(cn.n_sample), "nx": int(cn.nx), "nt": int(cn.nt),
-           "treatments": treatments}
+           "treatments": treatments, "inputs": _fingerprint(sub, _CONTRACT + [f"sigma_{t}" for t in treatments])}
     cols = _checkpoint(cfg.output_dir / "price_blocks" / "crank_nicolson.pkl", sig, compute) if _resume(cfg) \
         else compute()
     for name, v in cols.items():
@@ -233,7 +228,7 @@ def _walk_forward_data_models(cfg: Config, panel: pd.DataFrame, test: pd.DataFra
     """
     mh, ff = cfg.pinn.mode_h, cfg.benchmarks.ffnn
     do_h, do_ff = do_h and bool(mh.enabled), do_ff and bool(ff.enabled)
-    info = json.loads(_find(cfg, "pinn_mode_p.json").read_text())
+    info = json.loads(cfg.find("pinn_mode_p.json").read_text())
     weights = info["validation"]["final_weights"]
     data_treatments = list(mh.get("treatments", ["garch", "lstm", "iv_atm", "iv_surface"]))
     data_treatments = [t for t in data_treatments if t in treatments]
@@ -256,6 +251,7 @@ def _walk_forward_data_models(cfg: Config, panel: pd.DataFrame, test: pd.DataFra
         w0 = b0 - pd.DateOffset(months=int(mh.window_months))
         win = panel[(panel["quote_date"] >= w0) & (panel["quote_date"] < b0)]
         blk = test.iloc[rows]
+        sigma_cols = [f"sigma_{t}" for t in data_treatments]
 
         def compute() -> dict[str, np.ndarray]:
             cols: dict[str, np.ndarray] = {}
@@ -280,7 +276,9 @@ def _walk_forward_data_models(cfg: Config, panel: pd.DataFrame, test: pd.DataFra
                     cols[f"V_ffnn_{t}"] = f.price(**a)
             return cols
 
-        sig = {**sig_base, "block": str(b), "rows": len(rows)}
+        sig = {**sig_base, "block": str(b), "rows": len(rows),
+               "inputs": _fingerprint(blk, _CONTRACT + sigma_cols),
+               "window": _fingerprint(win, _CONTRACT + ["mid"] + sigma_cols)}
         cols = _checkpoint(cfg.output_dir / "price_blocks" / f"{b}.pkl", sig, compute) if _resume(cfg) else compute()
         for name, v in cols.items():
             test.iloc[rows, test.columns.get_loc(name)] = v

@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import itertools
 import re
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -49,20 +48,11 @@ def _engine_columns(df: pd.DataFrame) -> list[tuple[str, str, str | None, str]]:
     return out
 
 
-def _predictions_path(cfg: Config) -> Path:
-    """``<output_dir>/predictions.pkl``, or the base run's when only evaluation is re-run."""
-    own = cfg.output_dir / "predictions.pkl"
-    base = cfg.raw.get("price", {}).get("base_run")
-    if own.exists() or not base:
-        return own
-    return Path(base) / "predictions.pkl"
-
-
 def evaluate(cfg: Config, pred: pd.DataFrame | None = None) -> dict[str, pd.DataFrame]:
     """Compute and save all result tables from ``predictions.pkl``."""
     out = cfg.output_dir
     if pred is None:
-        pred = pd.read_pickle(_predictions_path(cfg))
+        pred = pd.read_pickle(cfg.find("predictions.pkl"))
     ev = cfg.evaluation
     refs = set(ev.get("reference_bounds", []))
     pred = add_buckets(pred, list(ev.maturity_buckets), list(ev.moneyness_buckets), dict(ev.regimes), ev.calm_atm_iv)

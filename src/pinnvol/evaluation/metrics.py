@@ -62,18 +62,24 @@ def market_extras(pred: ArrayLike, bid: ArrayLike, ask: ArrayLike, iv_pred: Arra
     return out
 
 
-def vega_weighted_rmse(pred: ArrayLike, ref: ArrayLike, vega: ArrayLike) -> float:
+def vega_weighted_rmse(pred: ArrayLike, ref: ArrayLike, vega: ArrayLike, vega_floor: float = 1.0) -> float:
     r"""Vega-weighted RMSE in volatility points,
-    $100\sqrt{\sum_i \nu_i (e_i/\nu_i)^2 / \sum_i \nu_i} = 100\sqrt{\sum_i e_i^2/\nu_i / \sum_i \nu_i}$.
+    $100\sqrt{\sum_i \nu_i (e_i/\tilde\nu_i)^2 / \sum_i \nu_i}$ with $\tilde\nu_i = \max(\nu_i, \nu_{min})$.
 
     $e_i/\nu_i$ is the first-order implied-volatility error of a price error $e_i$; weighting by
     vega $\nu_i$ (at the market implied volatility) counts each option by how well its price
-    identifies volatility, so low-vega wings do not dominate and no inversion is needed.
+    identifies volatility, and no inversion is needed. Below ``vega_floor`` (price units per
+    unit of volatility; at 1.0 a volatility point moves the price by less than 0.01) the price
+    carries no usable volatility information and $e_i/\nu_i$ diverges, so the floor bounds the
+    conversion there and the weight $\nu_i$ lets such options fade out instead of dominating.
     """
     e = np.asarray(pred, dtype=np.float64) - np.asarray(ref, dtype=np.float64)
     nu = np.asarray(vega, dtype=np.float64)
     ok = np.isfinite(e) & np.isfinite(nu) & (nu > 0)
-    return float(100 * np.sqrt(np.sum(e[ok] ** 2 / nu[ok]) / np.sum(nu[ok]))) if ok.any() else np.nan
+    if not ok.any():
+        return np.nan
+    e, nu = e[ok], nu[ok]
+    return float(100 * np.sqrt(np.sum(nu * (e / np.maximum(nu, vega_floor)) ** 2) / np.sum(nu)))
 
 
 def vol_forecast_metrics(var_hat: ArrayLike, rv2: ArrayLike) -> dict[str, float]:

@@ -103,6 +103,19 @@ def test_finished_blocks_are_resumed(tmp_path, model, monkeypatch):  # type: ign
         pricing.price_test(cfg, panel, model)
 
 
+def test_checkpoints_are_not_reused_after_the_inputs_change(tmp_path, model, monkeypatch):  # type: ignore[no-untyped-def]
+    panel = _panel()
+    pricing.price_test(_cfg(tmp_path / "run"), panel, model)
+    moved = panel.assign(sigma_b=panel.sigma_b + 0.05)  # same settings, other volatility input
+
+    def fail(*a, **k):  # type: ignore[no-untyped-def]
+        raise AssertionError("recomputed")
+
+    monkeypatch.setattr(pricing, "cn_price", fail)
+    with pytest.raises(AssertionError, match="recomputed"):
+        pricing.price_test(_cfg(tmp_path / "run"), moved, model)
+
+
 def test_timestamped_stream_prefixes_each_line() -> None:
     buf = io.StringIO()
     s = TimestampedStream(buf, t0=0.0)
