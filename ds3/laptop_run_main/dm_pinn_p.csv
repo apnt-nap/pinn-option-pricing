@@ -1,0 +1,8 @@
+treatment_a,treatment_b,dm,p_value,days
+garch,iv_atm,10.49,1.75e-24,992
+garch,iv_surface,17.00,4.495e-57,992
+garch,lstm,-2.181,0.02944,992
+iv_atm,iv_surface,27.73,9.167e-126,992
+iv_atm,lstm,-6.576,7.815e-11,992
+iv_surface,lstm,-9.937,3.033e-22,992
+iv_atm,iv_atm_same_day,3.28,0.001075,992
