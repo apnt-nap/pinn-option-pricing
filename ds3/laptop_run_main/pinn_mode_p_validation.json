@@ -1,0 +1,1 @@
+{"mae_u":1.064e-4,"rmse_u":1.350e-4,"max_u":4.061e-4,"mae_points_K4000":0.4257,"rmse_points_K4000":0.5402,"train_seconds":380.8,"final_loss":1.704e-6,"final_pde":1.609e-6,"final_terminal":6.76e-9,"final_boundary":2.83e-8}

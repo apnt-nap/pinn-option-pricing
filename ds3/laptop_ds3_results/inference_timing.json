@@ -1,0 +1,1 @@
+{"n_options": 200000, "device": "cuda (RTX 3050 Ti Laptop)", "bs_numpy_cpu_s": 0.01632305900011488, "pinn_cpu_s": 0.22126906699986648, "pinn_gpu_s": 0.019899469999927533, "bs_numpy_cpu_us_per_option": 0.0816152950005744, "pinn_cpu_us_per_option": 1.1063453349993324, "pinn_gpu_us_per_option": 0.09949734999963766}

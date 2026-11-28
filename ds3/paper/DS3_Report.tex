@@ -1,0 +1,647 @@
+% Senior Project GS2-2026, DS3: results of the Black--Scholes-only PINN.
+% Builds on DS2 (ds/DS2/DS2_Report.tex). Build: pdflatex DS3_Report (twice).
+% Figures: python ds3/make_figures.py (from the repository root).
+\documentclass[11pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage[margin=2.4cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{tabularx}
+\usepackage{longtable}
+\usepackage{fancyhdr}
+\usepackage[hidelinks]{hyperref}
+
+\graphicspath{{figures/}}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\setlength{\parskip}{5pt}
+\setlength{\parindent}{0pt}
+\renewcommand{\arraystretch}{1.15}
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small Senior Project GS2-2026}
+\fancyhead[R]{\small DS3}
+\fancyfoot[C]{\thepage}
+\setlength{\headheight}{14pt}
+
+\begin{document}
+
+% ------------------------------------------------------------------ cover
+\begin{titlepage}
+\centering
+\vspace*{1.2cm}
+{\Large\bfseries SENIOR PROJECT GS2-2026}\\[1.6cm]
+{\LARGE\bfseries Effect of the Volatility Forecasting Method (GARCH, LSTM, and Implied
+Volatility) on the Pricing Accuracy of a Physics-Informed Neural Network for European
+Options\par}
+\vspace{1.4cm}
+{\Large DS3}\\[6pt]
+{\large Results of the Black--Scholes-Only PINN:\\ Accuracy, Greeks, PDE Consistency and Cost}\\[1.6cm]
+Submitted to\\[4pt]
+School of Information, Computer and Communication Technology\\
+Sirindhorn International Institute of Technology\\
+Thammasat University\\[1.0cm]
+November, 2026\\[1.2cm]
+By\\[6pt]
+\begin{tabular}{ll}
+Ms.\ Chanapa Muangmoon & 6622782611\\
+Ms.\ Kullatida Sukreeta & 6622770814\\
+Mr.\ Atipath Napatthanatorn & 6622770889\\
+Mr.\ Korakorn Hawira & 6622800058\\
+\end{tabular}\\[1.2cm]
+Advisor: Dr.\ Gun Srijuntongsiri
+\end{titlepage}
+
+\setcounter{tocdepth}{1}
+\tableofcontents
+\vspace{1em}
+\textbf{Status of this document.} DS2 revised the concept, specified the requirements and
+demonstrated the pipeline on the first full run (4 October 2026). DS3 builds on DS2 with one
+deliberate narrowing: \emph{the PINN is trained only on the Black--Scholes PDE}. It never sees
+a market price, and no other pricing engine is compared with it. The only reference is the
+analytical Black--Scholes formula, which solves the same PDE exactly. DS3 then completes the
+evaluation items that DS2 left open for this network: Greeks (FR-17), inference cost (FR-18),
+the PDE residual on held-out test options, and training variability across seeds.
+
+Every number comes from one of two sources. Most come from saved outputs of the team-laptop run
+(\texttt{runs/main}, commit \texttt{7dcead9}) and from a new evaluation of that run's saved
+network on the laptop GPU (\texttt{runs/ds3\_results}, script \texttt{ds3/greeks\_latency.py}).
+The seed study (Section~\ref{sec:seeds}) retrains the network three times in a cloud
+container and scores it on a controlled panel. Nothing is simulated except where a section
+says so.
+
+% ================================================================== 1
+\section{Introduction}
+\subsection{From DS2 to DS3}
+DS2 showed that the choice of volatility input, not the solver, determines how well a
+Black--Scholes PINN prices SPX options. It did so with seven volatility inputs, two PINN modes
+(physics-only and hybrid) and three benchmark engines (analytical Black--Scholes,
+Crank--Nicolson and a data-only network). That breadth answered the main question, but it also
+mixed two different things: what the \emph{physics} contributes, and what fitting to market
+\emph{data} contributes.
+
+DS3 isolates the physics. It keeps only the configuration that the concept paper's question is
+about: one PINN whose loss contains the Black--Scholes PDE, its terminal payoff and its
+boundary conditions, and nothing else. With this network the comparison is clean. If the PINN
+is a faithful solver of the PDE, then every difference between the volatility inputs is a
+property of the inputs.
+
+Table~\ref{tab:scope} lists what DS3 keeps and drops from DS2.
+
+\begin{table}[h]
+\centering\small
+\caption{Scope of DS3 compared with DS2.}\label{tab:scope}
+\begin{tabularx}{\textwidth}{L{3.1cm}YY}
+\toprule
+Item & DS2 & DS3\\
+\midrule
+PINN loss & Physics-only (Mode P) and hybrid with a market-data term (Mode H, $\lambda=0.1$) & Physics-only: $\mathcal L=w_f\mathcal L_{\mathrm{PDE}}+w_T\mathcal L_{\mathrm{terminal}}+w_B\mathcal L_{\mathrm{boundary}}$, no data term\\
+Reference solution & Analytical Black--Scholes, Crank--Nicolson, data-only network & Analytical Black--Scholes only (the exact solution of the PDE the PINN learns)\\
+Volatility inputs & Seven, plus an oracle & Four: GARCH(1,1), LSTM, lagged implied volatility at the money (IV ATM) and as a smile surface (IV surface)\\
+Primary metric & Error against the market mid & Error against analytical Black--Scholes (RMSE, MAE, MAPE); error against the market as a second view\\
+New results & -- & Greeks by automatic differentiation; held-out PDE residual; inference time; seed variability\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+The baselines HAR-RV and 21-day historical volatility, the hybrid PINN, Crank--Nicolson and the
+data-only network were all computed in DS2 and are dropped here only from the comparison. Their
+results remain in \texttt{runs/main}.
+
+\subsection{Research questions}
+\textbf{Main question (unchanged).} \emph{How does the choice of volatility forecasting method
+(GARCH, LSTM or implied volatility) affect the pricing accuracy of a Physics-Informed Neural
+Network for European options?}
+
+DS3 splits it into four parts that a Black--Scholes-only PINN can answer:
+\begin{description}\setlength{\itemsep}{0pt}
+\item[Q1] How closely does the PINN reproduce analytical Black--Scholes under each volatility
+          input? Does its solver error depend on the input?
+\item[Q2] Are the PINN's Greeks, obtained by automatic differentiation, accurate enough to use?
+\item[Q3] How much of the PINN's error against the market comes from the solver, and how much
+          from the volatility input?
+\item[Q4] Which volatility input gives the most accurate PINN prices, and where (moneyness,
+          maturity, market regime)?
+\end{description}
+
+\subsection{Hypotheses}
+H1--H5 are carried over from DS2 (H6 concerned the hybrid PINN and is out of scope). Three
+hypotheses are new and specific to the physics-only network:
+\begin{description}\setlength{\itemsep}{0pt}
+\item[D1] The PINN reproduces analytical Black--Scholes within 0.5 index points RMSE (NFR-01)
+          for every volatility input, and its error does not depend materially on the input.
+\item[D2] PINN Greeks match the closed-form Greeks with a mean absolute percentage error
+          below 5\%.
+\item[D3] The solver accounts for less than 1\% of the PINN's mean squared error against the
+          market for every input. The physics loss therefore passes volatility error through to
+          the price; it does not absorb it.
+\end{description}
+
+% ================================================================== 2
+\section{Method}
+\subsection{Data}
+The data are those of DS2 and are unchanged. They are standard monthly, AM-settled SPX options
+from OptionsDX end-of-day files (2012--2023), with 7--180 days to expiry, forward moneyness
+$0.8\le K/F\le1.2$ and relative spread at most 20\%. Risk-free rates are FRED Treasury yields
+interpolated to each maturity. Dividend yields are implied from put--call parity. The data are
+split into training (2012--2018), validation (2019) and test (2020--2023). The test sample has
+1{,}993{,}333 options on 992 trading days, and every input is evaluated on the same contracts.
+
+\subsection{Volatility inputs}
+Every input is known at the close of the day before the quote, or earlier.
+\begin{itemize}\setlength{\itemsep}{1pt}
+\item \textbf{GARCH(1,1)}: $h_{t+1}=\omega+\alpha\varepsilon_t^2+\beta h_t$, fitted by Gaussian
+      quasi-maximum likelihood on daily log returns. It is refitted monthly on an expanding
+      window, and the variance forecast is aggregated over each option's remaining trading days:
+      $\sigma^2_{t,T}=\frac{252}{n}\sum_{k=1}^{n}\mathbb E_t[h_{t+k}]$.
+\item \textbf{LSTM}: one layer with 32 units on a 60-day window of returns and realised
+      variance, trained with the QLIKE loss. It has five seeds, is refitted quarterly, and is
+      interpolated across six horizons.
+\item \textbf{IV ATM}: the previous day's at-the-money implied volatility for each maturity,
+      interpolated in total variance $w=\sigma^2\tau$. All strikes of one expiry share one
+      $\sigma$, as with GARCH and the LSTM.
+\item \textbf{IV surface}: the previous day's smile, $IV(k)=a+bk+ck^2$ with
+      $k=\ln(K/F)$, fitted per expiry. Each strike gets its own $\sigma$. Only this input
+      carries strike information, so it is reported as a bound on what lagged market
+      information can achieve, not as an equal competitor.
+\end{itemize}
+
+\subsection{The Black--Scholes-only PINN}
+\textbf{Equation.} With $x=\ln(S/K)$, $\tau=T-t$ and $V=K\,u(x,\tau)$, the
+Black--Scholes--Merton PDE with a continuous dividend yield $q$ is
+\begin{equation}
+\frac{\partial u}{\partial\tau}-\tfrac12\sigma^2\frac{\partial^2u}{\partial x^2}
+-\Big(r-q-\tfrac12\sigma^2\Big)\frac{\partial u}{\partial x}+ru=0,
+\qquad (x,\tau)\in[-2.5,2.5]\times(0,0.55],
+\label{eq:pde}
+\end{equation}
+with terminal (payoff) condition $u(x,0)=\max(e^x-1,0)$ and far-field conditions
+\begin{equation}
+u(x_{\min},\tau)=0,\qquad u(x_{\max},\tau)=e^{x_{\max}-q\tau}-e^{-r\tau}.
+\end{equation}
+The network $u_\theta(x,\tau,r,q,\sigma)$ prices calls; puts follow from put--call parity,
+$u_{\mathrm{put}}=u_{\mathrm{call}}-e^{x-q\tau}+e^{-r\tau}$, so parity holds exactly.
+
+\textbf{Network.} The network has five hidden layers of 64 $\tanh$ units. It is trained once over
+$\sigma\in[0.05,0.90]$, $r\in[0,0.07]$ and $q\in[-0.02,0.06]$, and the same weights then price
+every volatility input. Internally it sees the forward log-moneyness $y=x+(r-q)\tau$ and the
+total standard deviation $v=\sigma\sqrt\tau$, and its output is scaled by
+$e^{-r\tau}(1+e^{y})$. The PDE is still enforced in the original $(x,\tau)$ by automatic
+differentiation.
+
+\textbf{Loss.} Let $f_\theta$ be the left-hand side of (\ref{eq:pde}) evaluated on $u_\theta$, and
+let $s(x,\tau)=e^{r\tau}/(1+e^{y})$ put every error on the $O(1)$ scale of the solution. Then
+\begin{align}
+\mathcal L_{\mathrm{PDE}}&=\frac1{N_f}\sum_{j=1}^{N_f}\big[\rho_j\,s_j\,f_\theta(z_j)\big]^2,
+\qquad \rho_j=\min\!\big(1,\sigma_j\sqrt{\tau_j}/0.05\big),\\
+\mathcal L_{\mathrm{terminal}}&=\frac1{N_T}\sum_{j=1}^{N_T}\big[s_j\big(u_\theta(x_j,0)-\max(e^{x_j}-1,0)\big)\big]^2,\\
+\mathcal L_{\mathrm{boundary}}&=\frac1{N_B}\sum_{j=1}^{N_B}\big[s_j\big(u_\theta(x_j,\tau_j)-g(x_j,\tau_j)\big)\big]^2,\\
+\mathcal L&=1\cdot\mathcal L_{\mathrm{PDE}}+10\cdot\mathcal L_{\mathrm{terminal}}+1\cdot\mathcal L_{\mathrm{boundary}}.
+\end{align}
+Here $g$ is the far-field value. The weight $\rho_j$ bounds the residual near expiry, where
+$u_{xx}\sim1/(\sigma\sqrt\tau)$ is unbounded. \textbf{No market price enters the loss.}
+
+\textbf{Training.} The network is trained on scrambled Sobol collocation points ($N_f=8{,}192$,
+$N_T=2{,}048$, $N_B=1{,}024$, with 20\% of the points near the payoff kink), resampled every 250
+steps. Training runs 10{,}000 Adam steps with cosine learning-rate decay from $2\times10^{-3}$,
+then 1{,}500 L-BFGS iterations.
+
+\subsection{Metrics}
+For $n$ options with PINN price $\hat V_i$ and reference $V_i$ (analytical Black--Scholes with
+the same inputs, or the market mid):
+\begin{equation}
+\mathrm{RMSE}=\sqrt{\tfrac1n\textstyle\sum_i(\hat V_i-V_i)^2},\qquad
+\mathrm{MAE}=\tfrac1n\textstyle\sum_i|\hat V_i-V_i|,\qquad
+\mathrm{MAPE}=\tfrac{100}{n'}\textstyle\sum_{i:V_i\ge0.5}\frac{|\hat V_i-V_i|}{V_i}.
+\end{equation}
+MAPE uses only reference prices of at least 0.50 index points, because relative errors on
+near-worthless options are not informative. Errors are in SPX index points. Differences between
+inputs are tested with the Diebold--Mariano test on daily-averaged squared errors, with
+Newey--West variance and the Harvey--Leybourne--Newbold correction. $p$-values are adjusted with
+the Holm method over the six pairs of the four inputs.
+
+\subsection{Greeks by automatic differentiation}
+Because $V=K\,u_\theta(x,\tau)$ with $x=\ln(S/K)$, the Greeks follow from derivatives of the
+network with respect to its own inputs:
+\begin{equation}
+\Delta=\frac{\partial V}{\partial S}=\frac KS\,u_x,\qquad
+\Gamma=\frac{\partial^2V}{\partial S^2}=\frac K{S^2}\,(u_{xx}-u_x),\qquad
+\mathcal V=\frac{\partial V}{\partial\sigma}=K\,u_\sigma,\qquad
+\Theta=\frac{\partial V}{\partial t}=-K\,u_\tau.
+\end{equation}
+They are compared with the closed-form Black--Scholes--Merton Greeks, for example
+$\Delta_{\mathrm{call}}=e^{-q\tau}N(d_1)$ and $\Gamma=e^{-q\tau}\varphi(d_1)/(S\sigma\sqrt\tau)$.
+Vega is per unit of $\sigma$ (per 100 volatility points) and theta is per year. The comparison
+uses a fixed random subsample of 200{,}000 test options (seed 2026), and the same subsample for
+every input. MAPE floors are $|\Delta|\ge0.01$, $\Gamma\ge10^{-5}$, $\mathcal V\ge1$ and
+$|\Theta|\ge1$.
+
+% ================================================================== 3
+\section{Results}
+\subsection{Q1: the PINN as a Black--Scholes solver}
+Table~\ref{tab:solver} is the core DS3 result. Across all 1{,}993{,}333 test options, the PINN
+reproduces analytical Black--Scholes to within 0.31--0.33 index points RMSE under every
+volatility input. The average option is worth about 200 points. The spread between inputs is
+0.022 points: 7\% of the error level, and less than 1/1{,}000 of the spread in market error between
+the inputs (Section~\ref{sec:market}). \textbf{D1 is supported.}
+
+\begin{table}[h]
+\centering\small
+\caption{PINN against analytical Black--Scholes with identical inputs, test period 2020--2023
+(1{,}993{,}333 options). Prices in index points.}\label{tab:solver}
+\begin{tabular}{lrrrrr}
+\toprule
+Volatility input & RMSE & MAE & MAPE (\%) & Bias & $R^2$\\
+\midrule
+GARCH(1,1) & 0.332 & 0.264 & 1.53 & $+0.096$ & 0.999998\\
+LSTM & 0.329 & 0.262 & 1.55 & $+0.099$ & 0.999998\\
+IV ATM (lag 1 day) & 0.322 & 0.250 & 1.23 & $+0.086$ & 0.999998\\
+IV surface (lag 1 day) & 0.310 & 0.234 & 1.31 & $+0.126$ & 0.999998\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The small positive bias (0.09--0.13 points) is the same for every input, so it comes from the
+network and not from the volatility. MAPE is highest for options worth only a few points, where
+an error of 0.3 points is a large share of the price. On the held-out validation set after
+training, the mean absolute error was $1.06\times10^{-4}$ of the strike (0.43 points at
+$K=4000$), with a maximum of $4.06\times10^{-4}$ (1.6 points).
+
+\subsection{Training stability across seeds}\label{sec:seeds}
+DS2 trained the network once. To check that the result in Table~\ref{tab:solver} is not one lucky
+seed, the network was retrained with seeds 0, 1 and 2 on a CPU in a cloud container, with the
+same configuration. The licensed quotes cannot leave the team laptop, so each seed is scored on a
+\emph{controlled panel} instead. The panel uses the real daily GARCH, LSTM and IV ATM inputs of
+the test period (732 trading days, from \texttt{fig6\_vol\_forecasts\_vs\_realised.csv}), with
+200 contracts per day drawn on the study grid: $S=4000$, $K/F\in[0.80,1.20]$ on a 5-point
+strike grid, 7--180 days, calls and puts, $r\in[0,5\%]$ and $q\in[1.2\%,2.0\%]$. That is
+146{,}400 contract-days per input, scored against analytical Black--Scholes.
+
+\input{seed_table.tex}
+
+\subsection{PDE consistency on held-out options}
+DS1 promised the mean squared residual of the Black--Scholes operator. DS2 reported only the
+training residual ($1.6\times10^{-6}$ after L-BFGS, weighted). Table~\ref{tab:resid} evaluates
+the unweighted residual $f_\theta$ of (\ref{eq:pde}) at the 200{,}000 subsampled test options
+themselves. These points were never collocation points.
+
+\begin{table}[h]
+\centering\small
+\caption{Black--Scholes PDE residual of the PINN at 200{,}000 held-out test options (scaled
+units, $u=V/K$). The last column restates the mean squared residual in index points,
+$\overline{(K f_\theta)^2}$.}\label{tab:resid}
+\begin{tabular}{lrrrrr}
+\toprule
+Volatility input & MSE $f_\theta$ & Mean $|f_\theta|$ & 99th pct $|f_\theta|$ & MSE, loss scaling & MSE (points$^2$)\\
+\midrule
+GARCH(1,1) & $1.09\times10^{-7}$ & $2.2\times10^{-4}$ & $1.2\times10^{-3}$ & $2.6\times10^{-8}$ & 1.39\\
+LSTM & $8.75\times10^{-8}$ & $2.1\times10^{-4}$ & $1.1\times10^{-3}$ & $2.1\times10^{-8}$ & 1.25\\
+IV ATM & $1.21\times10^{-7}$ & $2.4\times10^{-4}$ & $1.3\times10^{-3}$ & $2.9\times10^{-8}$ & 1.55\\
+IV surface & $2.13\times10^{-7}$ & $3.1\times10^{-4}$ & $1.7\times10^{-3}$ & $4.8\times10^{-8}$ & 2.62\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The residual at the test options is about 30--80 times below the final training PDE loss (in the same loss scaling),
+because the test options lie in the interior of the domain, away from the payoff kink and the
+far-field edges that dominate the training loss. It is highest for the IV surface, whose
+$\sigma$ has the widest range (5th--95th percentile 12.1\%--37.2\%, against 12.8\%--24.8\%
+for GARCH).
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\textwidth]{fig4_training_pde_loss.pdf}
+\caption{PDE loss during training for the three cloud seeds (log scale). The jumps are
+collocation resampling every 250 steps; the final drop is the L-BFGS phase.}\label{fig:train}
+\end{figure}
+
+\subsection{Q2: Greeks}
+Table~\ref{tab:greeks} compares the PINN Greeks with the closed form. Delta is accurate to about
+0.0014 (MAPE below 0.9\%), and gamma, vega and theta are within 1--4\% MAPE. All are under the
+5\% threshold for every input, so \textbf{D2 is supported}. The Greeks are second-order
+quantities for gamma and first-order for the others. They were never part of the loss, so this
+accuracy is a property of the PDE fit alone.
+
+\begin{table}[h]
+\centering\small
+\caption{PINN Greeks against closed-form Black--Scholes--Merton Greeks, 200{,}000 test options
+per input. Vega per unit $\sigma$; theta per year; both in index points.}\label{tab:greeks}
+\begin{tabular}{llrrrr}
+\toprule
+Greek & Input & RMSE & MAE & MAPE (\%) & Mean $|$true$|$\\
+\midrule
+Delta $\Delta$ & GARCH & 0.00142 & 0.00111 & 0.86 & 0.480\\
+ & LSTM & 0.00141 & 0.00111 & 0.87 & 0.480\\
+ & IV ATM & 0.00133 & 0.00102 & 0.73 & 0.480\\
+ & IV surface & 0.00134 & 0.00099 & 0.79 & 0.478\\
+\addlinespace
+Gamma $\Gamma$ & GARCH & $8.9\times10^{-6}$ & $4.9\times10^{-6}$ & 2.34 & $7.5\times10^{-4}$\\
+ & LSTM & $8.8\times10^{-6}$ & $5.0\times10^{-6}$ & 2.33 & $7.6\times10^{-4}$\\
+ & IV ATM & $8.4\times10^{-6}$ & $4.5\times10^{-6}$ & 2.02 & $7.2\times10^{-4}$\\
+ & IV surface & $8.0\times10^{-6}$ & $4.2\times10^{-6}$ & 0.93 & $7.4\times10^{-4}$\\
+\addlinespace
+Vega $\mathcal V$ & GARCH & 2.48 & 2.16 & 3.63 & 434\\
+ & LSTM & 2.44 & 2.15 & 3.56 & 433\\
+ & IV ATM & 2.41 & 2.03 & 3.09 & 467\\
+ & IV surface & 2.57 & 2.11 & 1.14 & 510\\
+\addlinespace
+Theta $\Theta$ & GARCH & 1.97 & 1.23 & 2.77 & 191\\
+ & LSTM & 1.97 & 1.23 & 2.89 & 180\\
+ & IV ATM & 2.03 & 1.26 & 2.42 & 228\\
+ & IV surface & 2.42 & 1.51 & 0.94 & 277\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\textwidth]{fig3_greeks_mape.pdf}
+\caption{MAPE of PINN prices and Greeks against the closed form, by volatility input. The lower
+MAPE for the IV surface reflects larger true Greeks (higher $\sigma$), not a better network: the
+absolute errors are almost the same.}\label{fig:greeks}
+\end{figure}
+
+\subsection{Computational cost}
+The network was trained in 381 s on the laptop GPU (NVIDIA RTX 3050 Ti, 4 GB), and in about
+20--25 minutes per seed on one CPU thread in the cloud. Table~\ref{tab:cost} gives the time to
+price 200{,}000 options, as the median of five repetitions after a warm-up.
+
+\begin{table}[h]
+\centering\small
+\caption{Inference time for 200{,}000 options (prices only).}\label{tab:cost}
+\begin{tabular}{lrr}
+\toprule
+Engine & Total (ms) & Per option ($\mu$s)\\
+\midrule
+Analytical Black--Scholes, NumPy, CPU & 16.3 & 0.082\\
+PINN, GPU (RTX 3050 Ti) & 19.9 & 0.099\\
+PINN, CPU & 221.3 & 1.106\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+On the GPU the PINN prices as fast as the vectorised closed form; on the CPU it is about 14 times
+slower. For European options under Black--Scholes, a closed form exists, so the PINN offers no
+speed advantage. Its value is that the same machinery extends to equations without a closed
+form, and that the Greeks come from the same network at no extra modelling cost.
+
+\subsection{Q3 and Q4: pricing accuracy against the market}\label{sec:market}
+Table~\ref{tab:market} prices the same test options against the market mid. The PINN and the
+closed form agree to within 0.06 points of RMSE for every input, while the inputs differ by 29
+points.
+
+\begin{table}[h]
+\centering\small
+\caption{Error against the market mid, test period 2020--2023 (1{,}993{,}333 options). ``Solver
+share'' is the share of the PINN's mean squared error against the market explained by its error
+against Black--Scholes, $\mathrm{RMSE}_{BS}^2/\mathrm{RMSE}_{mkt}^2$.}\label{tab:market}
+\begin{tabular}{lrrrrrrr}
+\toprule
+ & \multicolumn{3}{c}{PINN} & \multicolumn{2}{c}{Black--Scholes} & & \\
+\cmidrule(lr){2-4}\cmidrule(lr){5-6}
+Volatility input & RMSE & MAE & MAPE (\%) & RMSE & MAE & Bias & Solver share\\
+\midrule
+IV surface (lag 1 day) & 7.29 & 4.62 & 8.61 & 7.28 & 4.58 & $+0.58$ & 0.18\%\\
+IV ATM (lag 1 day) & 23.37 & 18.92 & 39.77 & 23.42 & 18.93 & $-7.29$ & 0.019\%\\
+GARCH(1,1) & 33.44 & 24.99 & 39.19 & 33.50 & 25.00 & $-19.62$ & 0.010\%\\
+LSTM & 36.21 & 26.49 & 39.97 & 36.27 & 26.49 & $-21.14$ & 0.008\%\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\textwidth]{fig1_error_decomposition.pdf}
+\caption{The two errors of the same PINN prices. (a) Against the market, the error is set by the
+volatility input. (b) Against analytical Black--Scholes, the error is the same for every
+input. Note the different scales: 0--45 points against 0--0.45 points.}\label{fig:decomp}
+\end{figure}
+
+\textbf{Q3.} The solver accounts for at most 0.18\% of the PINN's mean squared error against the
+market, and under 0.02\% for the three single-volatility inputs. \textbf{D3 is supported.} The
+physics loss does not absorb a poor volatility estimate. A network that solves the
+Black--Scholes PDE well reproduces whatever price that $\sigma$ implies, error included. The size
+of the effect is set by vega: with a mean vega of about 434 points per unit of $\sigma$, one
+volatility point of error moves the average price by about 4.3 points.
+
+\textbf{Q4.} The ranking is the same with the PINN as with the closed form: IV surface, then IV
+ATM, then GARCH, then the LSTM. Table~\ref{tab:dm} gives the Diebold--Mariano tests for the PINN.
+All six pairs are significant after Holm adjustment. In DS2, GARCH against the LSTM was not
+significant after adjustment over 21 pairs; with the four inputs of DS3 it is, at the 5\% level.
+
+\begin{table}[h]
+\centering\small
+\caption{Diebold--Mariano tests on the PINN's daily mean squared error against the market (992
+days). A negative statistic means the first input has the lower loss.}\label{tab:dm}
+\begin{tabular}{llrrr}
+\toprule
+Input A & Input B & DM & $p$ & $p$, Holm (6 pairs)\\
+\midrule
+IV ATM & IV surface & 27.73 & $9.2\times10^{-126}$ & $5.5\times10^{-125}$\\
+GARCH & IV surface & 17.00 & $4.5\times10^{-57}$ & $2.2\times10^{-56}$\\
+GARCH & IV ATM & 10.49 & $1.8\times10^{-24}$ & $7.0\times10^{-24}$\\
+IV surface & LSTM & $-9.94$ & $3.0\times10^{-22}$ & $9.1\times10^{-22}$\\
+IV ATM & LSTM & $-6.58$ & $7.8\times10^{-11}$ & $1.6\times10^{-10}$\\
+GARCH & LSTM & $-2.18$ & 0.029 & 0.029\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Where the inputs differ.} Figure~\ref{fig:buckets} and Table~\ref{tab:regime} break the
+PINN's error down. Three patterns stand out.
+\begin{itemize}\setlength{\itemsep}{1pt}
+\item \textbf{Moneyness.} The single-volatility inputs fail most for low strikes (out-of-the-money
+      puts, $K/F$ 0.80--0.97). GARCH and the LSTM have an RMSE of 37--44 there, against 5--7 for
+      the IV surface. IV ATM is best at the money (11.9) but overprices high strikes (bias
+      $+18.7$ to $+20.6$). These are the two sides of the skew, which one $\sigma$ per maturity
+      cannot represent.
+\item \textbf{Maturity.} Errors grow with maturity for every single-volatility input (GARCH
+      10.8 at 7--30 days, 48.2 at 120--180 days). The IV surface stays at 5--8 throughout.
+\item \textbf{Regime.} In the COVID crash the LSTM's error doubles to 74.7 against 37.7 for
+      GARCH, while in calm markets the two are within one point.
+\end{itemize}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\textwidth]{fig2_rmse_by_bucket.pdf}
+\caption{PINN RMSE against the market by (a) forward moneyness and (b) maturity.}\label{fig:buckets}
+\end{figure}
+
+\begin{table}[h]
+\centering\small
+\caption{PINN RMSE against the market by market regime (index points; number of options in
+brackets). In every cell the PINN is within 0.13 points of the closed form.}\label{tab:regime}
+\begin{tabular}{lrrrr}
+\toprule
+Volatility input & Calm (623{,}804) & COVID crash (73{,}400) & 2022 bear (451{,}605) & Other (844{,}524)\\
+\midrule
+GARCH(1,1) & 22.93 & 37.68 & 38.14 & 36.74\\
+LSTM & 22.18 & 74.66 & 38.70 & 38.04\\
+IV ATM & 21.11 & 31.52 & 24.62 & 23.44\\
+IV surface & 4.36 & 21.24 & 7.12 & 6.72\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Forecast accuracy against pricing accuracy.} Figure~\ref{fig:forecast} places each
+time-series input by its 21-day forecast loss against realised volatility (QLIKE, test period)
+and by its pricing error. The order is the same on both axes, but the gaps are not. GARCH is
+6\% behind IV ATM on QLIKE (0.657 against 0.621) and 43\% behind it on pricing RMSE (33.4
+against 23.4). Every forecast-based input also underprices on average (bias $-19.6$ for GARCH and
+$-21.1$ for the LSTM): it forecasts realised volatility, while option prices contain the variance
+risk premium.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.55\textwidth]{fig5_forecast_vs_pricing.pdf}
+\caption{Forecast accuracy (lower QLIKE is better) against PINN pricing error, for the three
+inputs that give one volatility per maturity.}\label{fig:forecast}
+\end{figure}
+
+% ================================================================== 4
+\section{Discussion}
+\subsection{Answer to the research question}
+For a PINN trained only on the Black--Scholes PDE, the volatility forecasting method determines
+pricing accuracy almost entirely. The network is a faithful solver: about 0.33 points from the
+exact solution, with Greeks within a few percent. Its error against the market therefore equals
+the error of the closed form for the same input, to within 0.06 points. The method ranks as
+follows:
+\begin{enumerate}\setlength{\itemsep}{1pt}
+\item \textbf{Lagged implied-volatility surface} (RMSE 7.3): the only input that carries the
+      smile, and therefore the only one that prices out-of-the-money puts correctly.
+\item \textbf{Lagged ATM implied volatility} (23.4): the best input with one volatility per
+      maturity. It contains the variance risk premium, which the forecasts do not.
+\item \textbf{GARCH(1,1)} (33.4): the better of the two time-series forecasts, and much more
+      robust in the COVID crash.
+\item \textbf{LSTM} (36.2): the best forecaster in the 2019 validation year, the worst in the
+      test period, and twice as wrong as GARCH in the crash.
+\end{enumerate}
+
+\subsection{What DS3 adds to DS2}
+\begin{itemize}\setlength{\itemsep}{1pt}
+\item \textbf{A clean separation of solver and input.} Without the hybrid PINN and the data-only
+      network, every error in this report decomposes exactly into a solver part (measured against
+      the closed form) and an input part. The solver part is below 0.2\% of the total.
+\item \textbf{Greeks (FR-17, planned in DS2): done.} Delta, gamma, vega and theta are all within
+      5\% MAPE of the closed form.
+\item \textbf{Inference cost (FR-18, partial in DS2): done.} On a GPU the PINN matches
+      vectorised Black--Scholes at about 0.1 $\mu$s per option.
+\item \textbf{PDE consistency (promised in DS1): done.} The held-out residual is reported.
+\item \textbf{Stability.} The seed study (Section~\ref{sec:seeds}) gives the run-to-run spread of
+      the solver error.
+\item \textbf{A sharper GARCH--LSTM result.} With the four inputs of the research question,
+      GARCH beats the LSTM at the 5\% level after multiple-testing control.
+\end{itemize}
+
+\subsection{Updated requirement status}
+\begin{center}\small
+\begin{tabularx}{\textwidth}{L{1.2cm}YL{1.6cm}L{1.6cm}}
+\toprule
+ID & Requirement & DS2 & DS3\\
+\midrule
+FR-12 & Train one physics-only PINN and validate it against the closed form & Done & Done; 3 extra seeds\\
+FR-13 & Hybrid PINN & Partial & Out of scope\\
+FR-14 & Benchmark engines & Done & Black--Scholes only\\
+FR-17 & Greeks from the PINN against Black--Scholes & Planned & Done\\
+FR-18 & Training time and per-option inference latency & Partial & Done\\
+NFR-01 & PINN RMSE against Black--Scholes at most 0.5 points & Met & Met (0.31--0.33)\\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\subsection{Limitations}
+\begin{itemize}\setlength{\itemsep}{1pt}
+\item \textbf{Black--Scholes is the model, not only the solver.} One constant $\sigma$ per contract
+      cannot produce a smile, so with GARCH, LSTM or IV ATM inputs the PINN inherits
+      Black--Scholes' skew error by construction. A PINN for a stochastic-volatility PDE (Heston)
+      would be needed to test whether the physics can do better than the closed form.
+\item \textbf{Greek accuracy is measured against the model.} Accurate Greeks mean that the PINN
+      matches Black--Scholes Greeks; whether those hedge well in the market is a separate
+      question (delta-hedging P\&L).
+\item \textbf{The seed study uses a controlled panel.} It uses the real volatility paths but a
+      synthetic contract grid, because the quotes cannot leave the laptop. Its absolute errors
+      are therefore comparable with Table~\ref{tab:solver} in size but not identical.
+\item \textbf{Timing on one laptop.} Inference times depend on hardware and batch size; they are
+      indicative.
+\item \textbf{IV surface.} It wins partly because it is the only input with strike information.
+      A fair test of the forecasting methods compares GARCH, LSTM and IV ATM.
+\end{itemize}
+
+\subsection{Further work}
+\begin{itemize}\setlength{\itemsep}{1pt}
+\item Give GARCH and the LSTM the previous day's smile shape and a risk-premium scaling (items
+      A1 and A2, already run in \texttt{runs/A1A2}), to measure how much of IV's advantage is
+      the smile and how much is the risk premium.
+\item Delta-hedging error with PINN Greeks under each volatility input.
+\item An ablation of the PINN design (input features, residual weight, terminal weight).
+\end{itemize}
+
+% ================================================================== 5
+\section{Conclusion}
+A Physics-Informed Neural Network trained only on the Black--Scholes PDE is an accurate and
+stable solver. It reproduces the analytical price to within 0.31--0.33 index points RMSE on
+1{,}993{,}333 SPX test options under every volatility input, it gives Greeks within 1--4\% of
+the closed form, and on a GPU it prices as fast as the formula. Because it solves the PDE so
+faithfully, it also reproduces the PDE's dependence on volatility. The solver contributes less
+than 0.2\% of the pricing error against the market, and the volatility input contributes the
+rest. The lagged implied-volatility surface gives an RMSE of 7.3 points and lagged ATM implied
+volatility 23.4. Among the forecasting models, GARCH(1,1) gives 33.4 and the LSTM 36.2, and
+GARCH beats the LSTM significantly. For practitioners the choice of volatility input matters
+about a hundred times more than the choice between a PINN and the closed form.
+
+\section*{References}
+\small
+\begin{itemize}\setlength{\itemsep}{0pt}
+\item Black, F. and Scholes, M. (1973). The pricing of options and corporate liabilities.
+      \emph{Journal of Political Economy}, 81(3), 637--654.
+\item Bollerslev, T. (1986). Generalized autoregressive conditional heteroskedasticity.
+      \emph{Journal of Econometrics}, 31(3), 307--327.
+\item Carr, P. and Wu, L. (2009). Variance risk premiums. \emph{Review of Financial Studies},
+      22(3), 1311--1341.
+\item Christensen, B.\,J. and Prabhala, N.\,R. (1998). The relation between implied and realized
+      volatility. \emph{Journal of Financial Economics}, 50(2), 125--150.
+\item Diebold, F.\,X. and Mariano, R.\,S. (1995). Comparing predictive accuracy. \emph{Journal of
+      Business \& Economic Statistics}, 13(3), 253--263.
+\item Harvey, D., Leybourne, S. and Newbold, P. (1997). Testing the equality of prediction mean
+      squared errors. \emph{International Journal of Forecasting}, 13(2), 281--291.
+\item Hochreiter, S. and Schmidhuber, J. (1997). Long short-term memory. \emph{Neural
+      Computation}, 9(8), 1735--1780.
+\item Holm, S. (1979). A simple sequentially rejective multiple test procedure.
+      \emph{Scandinavian Journal of Statistics}, 6(2), 65--70.
+\item Merton, R.\,C. (1973). Theory of rational option pricing. \emph{Bell Journal of Economics
+      and Management Science}, 4(1), 141--183.
+\item Patton, A.\,J. (2011). Volatility forecast comparison using imperfect volatility proxies.
+      \emph{Journal of Econometrics}, 160(1), 246--256.
+\item Poon, S.-H. and Granger, C.\,W.\,J. (2003). Forecasting volatility in financial markets: a
+      review. \emph{Journal of Economic Literature}, 41(2), 478--539.
+\item Raissi, M., Perdikaris, P. and Karniadakis, G.\,E. (2019). Physics-informed neural networks.
+      \emph{Journal of Computational Physics}, 378, 686--707.
+\end{itemize}
+\normalsize
+\textit{References are written from the standard citations; check volume and page numbers before
+submission, as for DS2.}
+
+\appendix
+\section{Reproducing the DS3 results}
+\begin{center}\small
+\begin{tabularx}{\textwidth}{L{5.2cm}Y}
+\toprule
+Command (from \texttt{code/}) & Output\\
+\midrule
+\nolinkurl{python ds3/greeks_latency.py --run runs/main --out runs/ds3_results --n 200000} &
+Greeks, held-out PDE residual and timing (Tables~\ref{tab:resid}--\ref{tab:cost})\\
+\nolinkurl{python ds3/train_bs_pinn.py --seeds 0 1 2} & Three physics-only networks and their validation\\
+\nolinkurl{python ds3/eval_seeds.py --models ds3/runs/pinn_p_seed*.pt} & Seed study (Section~\ref{sec:seeds})\\
+\nolinkurl{python ds3/make_figures.py} & Figures 1--5\\
+\bottomrule
+\end{tabularx}
+\end{center}
+Tables~\ref{tab:solver}, \ref{tab:market}, \ref{tab:dm} and~\ref{tab:regime} are read from
+\texttt{runs/main/metrics\_vs\_bs.csv}, \texttt{metrics\_market.csv}, \texttt{report.md} and
+\texttt{metrics\_stratified.csv}; copies of the rows used are in \texttt{ds3/laptop\_run\_main/}.
+
+\end{document}
