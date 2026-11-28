@@ -8,3 +8,7 @@ dataset/
 data-external/
 runs/
 *.pt
+ds3/paper/*.aux
+ds3/paper/*.out
+ds3/paper/*.toc
+ds3/paper/*.log
