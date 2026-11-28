@@ -1,1 +1,38 @@
-(seed table pending)
+\begin{table}[h]
+\centering\small\setlength{\tabcolsep}{4pt}
+\caption{Seed study: PINN against analytical Black--Scholes on the controlled panel (146{,}400
+contract-days per input). ``Validation'' is the held-out check run at the end of training
+(20{,}000 random points, MAE in points at $K=4000$); it uses no market data.}\label{tab:seeds}
+\begin{tabular}{lrrrrrrr}
+\toprule
+ & & \multicolumn{2}{c}{GARCH} & \multicolumn{2}{c}{LSTM} & \multicolumn{2}{c}{IV ATM}\\
+\cmidrule(lr){3-4}\cmidrule(lr){5-6}\cmidrule(lr){7-8}
+Network & Val.\ MAE & RMSE & MAPE (\%) & RMSE & MAPE (\%) & RMSE & MAPE (\%)\\
+\midrule
+Laptop (GPU), main run & 0.43 & 0.365 & 2.18 & 0.350 & 2.14 & 0.357 & 1.91\\
+Cloud seed 0 & 0.39 & 0.373 & 2.24 & 0.364 & 2.27 & 0.370 & 2.01\\
+Cloud seed 1 & 0.28 & 0.348 & 2.77 & 0.341 & 2.71 & 0.333 & 2.43\\
+Cloud seed 2 & 0.53 & 0.666 & 5.38 & 0.646 & 5.27 & 0.630 & 4.66\\
+\midrule
+Mean of four & 0.41 & 0.438 & 3.14 & 0.425 & 3.10 & 0.423 & 2.75\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Three results follow from Table~\ref{tab:seeds}.
+\begin{itemize}\setlength{\itemsep}{1pt}
+\item \textbf{The panel is a fair stand-in.} The laptop network scores 0.35--0.36 on the panel,
+      close to its 0.32--0.33 on the real test options (Table~\ref{tab:solver}).
+\item \textbf{Within a network, the input still does not matter.} For every network the RMSE
+      differs by at most 0.036 points across GARCH, LSTM and IV ATM. The input-independence of
+      Q1 holds for every seed, not only for the network used in DS2.
+\item \textbf{Across networks, accuracy varies.} Three of the four networks are within
+      0.33--0.37 points, but seed 2 reaches 0.63--0.67 and would fail the 0.5-point target of
+      NFR-01. The laptop network is therefore typical, not lucky, but a single training run is
+      not guaranteed to meet the target. The end-of-training validation MAE ranks the four
+      networks in nearly the same order (seed 2 is worst there too, at 0.53), and it needs no market
+      data. Training several seeds and keeping the one with the lowest validation error is a
+      cheap safeguard. Even the worst network's error is about 1/15 of the smallest gap between
+      inputs against the market (10 points, IV ATM against GARCH), so no conclusion of this
+      report would change.
+\end{itemize}

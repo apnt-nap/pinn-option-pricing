@@ -247,7 +247,9 @@ Table~\ref{tab:solver} is the core DS3 result. Across all 1{,}993{,}333 test opt
 reproduces analytical Black--Scholes to within 0.31--0.33 index points RMSE under every
 volatility input. The average option is worth about 200 points. The spread between inputs is
 0.022 points: 7\% of the error level, and less than 1/1{,}000 of the spread in market error between
-the inputs (Section~\ref{sec:market}). \textbf{D1 is supported.}
+the inputs (Section~\ref{sec:market}). \textbf{D1 is supported} for this network; Section~\ref{sec:seeds}
+shows that one of three retrained networks misses the 0.5-point target, although its error is
+still independent of the input.
 
 \begin{table}[h]
 \centering\small
@@ -531,8 +533,9 @@ follows:
 \item \textbf{Inference cost (FR-18, partial in DS2): done.} On a GPU the PINN matches
       vectorised Black--Scholes at about 0.1 $\mu$s per option.
 \item \textbf{PDE consistency (promised in DS1): done.} The held-out residual is reported.
-\item \textbf{Stability.} The seed study (Section~\ref{sec:seeds}) gives the run-to-run spread of
-      the solver error.
+\item \textbf{Stability.} Across four trained networks the solver error is 0.33--0.67 points;
+      three of four meet the 0.5-point target, and the end-of-training validation error identifies
+      the one that does not (Section~\ref{sec:seeds}).
 \item \textbf{A sharper GARCH--LSTM result.} With the four inputs of the research question,
       GARCH beats the LSTM at the 5\% level after multiple-testing control.
 \end{itemize}
@@ -582,10 +585,12 @@ NFR-01 & PINN RMSE against Black--Scholes at most 0.5 points & Met & Met (0.31--
 
 % ================================================================== 5
 \section{Conclusion}
-A Physics-Informed Neural Network trained only on the Black--Scholes PDE is an accurate and
-stable solver. It reproduces the analytical price to within 0.31--0.33 index points RMSE on
+A Physics-Informed Neural Network trained only on the Black--Scholes PDE is an accurate
+solver. It reproduces the analytical price to within 0.31--0.33 index points RMSE on
 1{,}993{,}333 SPX test options under every volatility input, it gives Greeks within 1--4\% of
-the closed form, and on a GPU it prices as fast as the formula. Because it solves the PDE so
+the closed form, and on a GPU it prices as fast as the formula. Accuracy varies between training runs (0.33--0.67
+points across four networks), so several seeds should be trained and the one with the lowest
+validation error kept. Because it solves the PDE so
 faithfully, it also reproduces the PDE's dependence on volatility. The solver contributes less
 than 0.2\% of the pricing error against the market, and the volatility input contributes the
 rest. The lagged implied-volatility surface gives an RMSE of 7.3 points and lagged ATM implied
@@ -628,11 +633,11 @@ submission, as for DS2.}
 \appendix
 \section{Reproducing the DS3 results}
 \begin{center}\small
-\begin{tabularx}{\textwidth}{L{5.2cm}Y}
+\begin{tabularx}{\textwidth}{L{9.6cm}Y}
 \toprule
 Command (from \texttt{code/}) & Output\\
 \midrule
-\nolinkurl{python ds3/greeks_latency.py --run runs/main --out runs/ds3_results --n 200000} &
+\nolinkurl{python ds3/greeks_latency.py --run runs/main}\newline\nolinkurl{\ \ --out runs/ds3_results --n 200000} &
 Greeks, held-out PDE residual and timing (Tables~\ref{tab:resid}--\ref{tab:cost})\\
 \nolinkurl{python ds3/train_bs_pinn.py --seeds 0 1 2} & Three physics-only networks and their validation\\
 \nolinkurl{python ds3/eval_seeds.py --models ds3/runs/pinn_p_seed*.pt} & Seed study (Section~\ref{sec:seeds})\\
@@ -640,8 +645,8 @@ Greeks, held-out PDE residual and timing (Tables~\ref{tab:resid}--\ref{tab:cost}
 \bottomrule
 \end{tabularx}
 \end{center}
-Tables~\ref{tab:solver}, \ref{tab:market}, \ref{tab:dm} and~\ref{tab:regime} are read from
+{\sloppy Tables~\ref{tab:solver}, \ref{tab:market}, \ref{tab:dm} and~\ref{tab:regime} are read from
 \texttt{runs/main/metrics\_vs\_bs.csv}, \texttt{metrics\_market.csv}, \texttt{report.md} and
-\texttt{metrics\_stratified.csv}; copies of the rows used are in \texttt{ds3/laptop\_run\_main/}.
+\texttt{metrics\_stratified.csv}; copies of the rows used are in \texttt{ds3/laptop\_run\_main/}.\par}
 
 \end{document}
